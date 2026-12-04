@@ -3,6 +3,7 @@ package cmdutils
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	cmds "github.com/ipfs/go-ipfs-cmds"
 
@@ -52,6 +53,21 @@ func CheckBlockSize(req *cmds.Request, size uint64) error {
 		return fmt.Errorf("produced block is over 2MiB: big blocks can't be exchanged with other peers. consider using UnixFS for automatic chunking of bigger files, or pass --allow-big-block to override")
 	}
 	return nil
+}
+
+// ReservedPinNamePrefix is the namespace for pins created by Kubo-internal
+// features rather than by users (e.g. "kubo:on-demand" for on-demand pinning).
+// ValidateNewPinName rejects user-supplied names with this prefix, so a pin name
+// under this namespace reliably identifies a Kubo-internal pin.
+const ReservedPinNamePrefix = "kubo:"
+
+// ValidateNewPinName is ValidatePinName for the name of a pin to be created,
+// which must not use the Kubo-internal "kubo:" namespace.
+func ValidateNewPinName(name string) error {
+	if strings.HasPrefix(name, ReservedPinNamePrefix) {
+		return fmt.Errorf("pin names starting with %q are reserved for kubo-internal pins", ReservedPinNamePrefix)
+	}
+	return ValidatePinName(name)
 }
 
 // ValidatePinName validates that a pin name does not exceed the maximum allowed byte length.

@@ -135,6 +135,10 @@ type DHTProvider interface {
 	// The schedule and provide queue depend on the network size, hence recent
 	// network connectivity is essential.
 	ProvideOnce(keys ...mh.Multihash) error
+	// StopProviding stops reproviding the given keys to the DHT swarm. The node
+	// stops being referred as a provider when the provider records in the DHT
+	// swarm expire.
+	StopProviding(keys ...mh.Multihash) error
 	// Clear clears the all the keys from the provide queue and returns the number
 	// of keys that were cleared.
 	//
@@ -171,6 +175,7 @@ type NoopProvider struct{}
 
 func (r *NoopProvider) StartProviding(bool, ...mh.Multihash) error { return nil }
 func (r *NoopProvider) ProvideOnce(...mh.Multihash) error          { return nil }
+func (r *NoopProvider) StopProviding(...mh.Multihash) error        { return nil }
 func (r *NoopProvider) Clear() int                                 { return 0 }
 func (r *NoopProvider) RefreshSchedule() error                     { return nil }
 func (r *NoopProvider) Close() error                               { return nil }
@@ -203,6 +208,9 @@ func (r *LegacyProvider) ProvideOnce(keys ...mh.Multihash) error {
 	}
 	return nil
 }
+
+// StopProviding is a no-op, reprovided keys follow Provide.Strategy.
+func (r *LegacyProvider) StopProviding(...mh.Multihash) error { return nil }
 
 func (r *LegacyProvider) Clear() int {
 	return r.System.Clear()
