@@ -69,10 +69,14 @@ func ValidateOnDemandPinningRouting(routingType string) error {
 	return nil
 }
 
-// ValidateOnDemandPinningProvide rejects Provide.Enabled=false (pins would be invisible).
-func ValidateOnDemandPinningProvide(provideEnabled bool) error {
+// ValidateOnDemandPinningProvide rejects Provide.Enabled=false (pins would be invisible)
+// and a Provide.Strategy without "pinned" or "roots" (unpinned blocks would stay announced).
+func ValidateOnDemandPinningProvide(provideEnabled bool, provideStrategy string) error {
 	if !provideEnabled {
 		return fmt.Errorf("on-demand pinning needs Provide.Enabled; other nodes cannot discover local pins when providing is off")
+	}
+	if s, err := ParseProvideStrategy(provideStrategy); err != nil || s&(ProvideStrategyPinned|ProvideStrategyRoots) == 0 {
+		return fmt.Errorf("on-demand pinning needs Provide.Strategy to include \"pinned\" or \"roots\", got %q", provideStrategy)
 	}
 	return nil
 }

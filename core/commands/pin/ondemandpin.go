@@ -20,6 +20,7 @@ const (
 )
 
 var onDemandPinCmd = &cmds.Command{
+	Status: cmds.Experimental,
 	Helptext: cmds.HelpText{
 		Tagline: "Manage on-demand pins.",
 		ShortDescription: `
@@ -44,6 +45,7 @@ type OnDemandPinOutput struct {
 }
 
 var addOnDemandPinCmd = &cmds.Command{
+	Status: cmds.Experimental,
 	Helptext: cmds.HelpText{
 		Tagline:          "Register CIDs for on-demand pinning.",
 		ShortDescription: `Registers CID(s) for on-demand pinning; checker pins when needed.`,
@@ -110,6 +112,7 @@ var addOnDemandPinCmd = &cmds.Command{
 }
 
 var rmOnDemandPinCmd = &cmds.Command{
+	Status: cmds.Experimental,
 	Helptext: cmds.HelpText{
 		Tagline: "Remove CIDs from on-demand pinning.",
 		ShortDescription: `
@@ -199,6 +202,7 @@ type OnDemandLsOutput struct {
 }
 
 var listOnDemandPinCmd = &cmds.Command{
+	Status: cmds.Experimental,
 	Helptext: cmds.HelpText{
 		Tagline: "List on-demand pins.",
 		ShortDescription: `
@@ -225,11 +229,14 @@ Use --live for a fresh DHT provider count (requires content routing).
 
 		var replicationMin, replicationMax int
 		if live {
-			if n.Routing == nil {
+			if !n.IsOnline || n.Routing == nil {
 				return fmt.Errorf("--live requires content routing; none is available")
 			}
 			cfg, err := n.Repo.Config()
 			if err != nil {
+				return err
+			}
+			if err := config.ValidateOnDemandPinningRouting(cfg.Routing.Type.WithDefault(config.DefaultRoutingType)); err != nil {
 				return err
 			}
 			replicationMin = int(cfg.OnDemandPinning.ReplicationTargetMin.WithDefault(config.DefaultOnDemandPinReplicationTargetMin))

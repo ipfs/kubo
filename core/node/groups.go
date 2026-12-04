@@ -460,7 +460,8 @@ func IPFS(ctx context.Context, bcfg *BuildCfg) fx.Option {
 			return fx.Error(err)
 		}
 		provideEnabled := cfg.Provide.Enabled.WithDefault(config.DefaultProvideEnabled)
-		if err := config.ValidateOnDemandPinningProvide(provideEnabled); err != nil {
+		provideStrategy := cfg.Provide.Strategy.WithDefault(config.DefaultProvideStrategy)
+		if err := config.ValidateOnDemandPinningProvide(provideEnabled, provideStrategy); err != nil {
 			return fx.Error(err)
 		}
 	}

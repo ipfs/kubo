@@ -179,9 +179,10 @@ func TestValidatePinName(t *testing.T) {
 		assert.Contains(t, err.Error(), "bytes")
 	})
 
-	t.Run("pin name with reserved prefix is rejected", func(t *testing.T) {
-		err := ValidatePinName(ReservedPinNamePrefix + "on-demand")
+	t.Run("pin name with reserved prefix is rejected for new pins only", func(t *testing.T) {
+		err := ValidateNewPinName(ReservedPinNamePrefix + "on-demand")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "reserved")
+		assert.NoError(t, ValidatePinName(ReservedPinNamePrefix+"on-demand"))
 	})
 }

@@ -1248,8 +1248,9 @@ Enables on-demand pinning. When enabled, the node runs a background checker
 that periodically evaluates DHT provider counts for CIDs registered via
 `ipfs pin ondemand add`. CIDs with fewer providers than the replication target
 are pinned; pins are removed after replication stays above target for a grace
-period (default 72h). Requires usable content routing and
-[`Provide.Enabled`](#provideenabled).
+period (default 72h). Requires usable content routing,
+[`Provide.Enabled`](#provideenabled), and a
+[`Provide.Strategy`](#providestrategy) that includes `pinned` or `roots`.
 
 See [`OnDemandPinning`](#ondemandpinning) for configuration.
 
@@ -2288,10 +2289,9 @@ Type: `optionalDuration`
 ### `OnDemandPinning.UnpinGracePeriod`
 
 How long the provider count must stay above max before the local pin is
-removed. After the grace period the checker adds a deterministic delay of up
-to `UnpinGracePeriod` scaled by the XOR distance between the peer ID and the
-CID's DHT key, so replicas drop in distance order (farthest first) rather than
-all at once, plus a random delay of up to `2 * CheckInterval`.
+removed. Providers are ranked by the XOR distance between the peer ID and the
+CID's DHT key and unpin farthest first, each 48h plus `3 * CheckInterval`
+after the one before it, plus a random delay of up to `2 * CheckInterval`.
 
 Should be longer than DHT provider-record validity (48h). A shorter value can
 unpin while stale records still make the count look healthy.

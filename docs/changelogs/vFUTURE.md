@@ -30,6 +30,7 @@ in [ipfs/specs#532](https://github.com/ipfs/specs/pull/532).
 
 ```console
 $ ipfs config --json Experimental.OnDemandPinningEnabled true
+$ ipfs config Provide.Strategy pinned
 ```
 
 New CLI commands under `ipfs pin ondemand`:
@@ -48,8 +49,9 @@ Design highlights:
   blocks, allowing large downloads while skipping dead records.
 - **Provide after pin**: after pinning, the checker publishes a DHT provider
   record via `DHTProvider.StartProviding` so other peers can discover the
-  content. Honors `Provide.Enabled` (daemon will not start if providing is off)
-  and re-announces periodically.
+  content. Honors `Provide.Enabled` (daemon will not start if providing is off
+  or `Provide.Strategy` does not include `pinned` or `roots`), re-announces
+  periodically, and stops after an unpin.
 - **Sybil limitation**: provider counts come from DHT queries, which are
   susceptible to Sybil manipulation. Documented as a known limitation.
 
@@ -60,7 +62,7 @@ Configuration at [`OnDemandPinning`](https://github.com/ipfs/kubo/blob/master/do
 | `OnDemandPinning.ReplicationTargetMin` | `5` | Pin when fewer than this many providers (excluding self) |
 | `OnDemandPinning.ReplicationTargetMax` | `7` | Start unpin grace only above this many providers |
 | `OnDemandPinning.CheckInterval` | `"10m"` | Sweep period; failed CIDs back off up to 72h |
-| `OnDemandPinning.UnpinGracePeriod` | `"72h"` | How long above max before unpinning (longer than 48h DHT record validity; plus distance-ordered delay up to one extra grace period and `2 * CheckInterval` jitter) |
+| `OnDemandPinning.UnpinGracePeriod` | `"72h"` | How long above max before unpinning (longer than 48h DHT record validity; surplus holders unpin farthest first, 48h + `3 * CheckInterval` apart, plus `2 * CheckInterval` jitter) |
 | `OnDemandPinning.UnpinEnabled` | `true` | Set to `false` for pin-only mode: the checker never unpins on its own |
 | `OnDemandPinning.DryRun` | `false` | Log/record pin/unpin decisions without changing the pinset |
 

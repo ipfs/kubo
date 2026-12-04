@@ -152,12 +152,26 @@ func OnDemandPinChecker(cfg config.OnDemandPinning) func(
 		pins := &kuboPinService{pinner: pinner, dag: dag, bs: bs}
 		storage := &kuboStorageChecker{repo: r}
 		checker := ondemandpin.NewChecker(store, pins, storage, cr, prov, id, cfg)
-		ctx := helpers.LifecycleCtx(mctx, lc)
+		ctx, cancel := context.WithCancel(helpers.LifecycleCtx(mctx, lc))
+		done := make(chan struct{})
 
 		lc.Append(fx.Hook{
 			OnStart: func(context.Context) error {
-				go checker.Run(ctx)
+				go func() {
+					defer close(done)
+					checker.Run(ctx)
+				}()
 				return nil
+			},
+			// The checker uses the datastore, wait for it before the repo closes.
+			OnStop: func(stopCtx context.Context) error {
+				cancel()
+				select {
+				case <-done:
+					return nil
+				case <-stopCtx.Done():
+					return stopCtx.Err()
+				}
 			},
 		})
 		return checker

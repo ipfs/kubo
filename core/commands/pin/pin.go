@@ -112,7 +112,7 @@ It may take some time. Pass '--progress' to track the progress.
 		showProgress, _ := req.Options[pinProgressOptionName].(bool)
 
 		// Validate pin name
-		if err := cmdutils.ValidatePinName(name); err != nil {
+		if err := cmdutils.ValidateNewPinName(name); err != nil {
 			return err
 		}
 

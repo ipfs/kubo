@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -35,6 +34,7 @@ const CheckTimeout = 5 * time.Minute
 const (
 	checkParallelism      = 8
 	stableCheckMultiplier = 2
+	rankedLookupLimit     = 64
 )
 
 type PinOwnership struct {
@@ -55,6 +55,7 @@ type StorageChecker interface {
 // Kubo's DHTProvider; may be a no-op.
 type Provider interface {
 	StartProviding(force bool, keys ...mh.Multihash) error
+	StopProviding(keys ...mh.Multihash) error
 }
 
 type Checker struct {
@@ -73,9 +74,8 @@ type Checker struct {
 	unpinEnabled     bool
 	dryRun           bool
 
-	now           func() time.Time
-	graceJitter   func() time.Duration
-	distanceDelay func(c cid.Cid) time.Duration
+	now         func() time.Time
+	graceJitter func() time.Duration
 
 	urgentMu sync.Mutex
 	urgent   []cid.Cid
@@ -111,9 +111,6 @@ func NewChecker(
 		wakeCh: make(chan struct{}, 1),
 	}
 	c.graceJitter = c.defaultGraceJitter
-	c.distanceDelay = func(ci cid.Cid) time.Duration {
-		return cidDistanceDelay(c.selfID, ci, c.unpinGracePeriod)
-	}
 	return c
 }
 
@@ -319,15 +316,31 @@ func (c *Checker) handleWellReplicated(runCtx, lookupCtx context.Context, rec *R
 		return nil
 	}
 
+	// Surplus holders unpin farthest first.
+	providers, ok := findProviders(lookupCtx, c.routing, c.selfID, rec.Cid, rankedLookupLimit)
+	if !ok {
+		return fmt.Errorf("provider lookup did not finish")
+	}
+	if len(providers) <= c.replicationMax {
+		rec.LastAboveTarget = time.Time{}
+		rec.UnpinAt = time.Time{}
+		rec.LastResult = "deadband"
+		return nil
+	}
+	rank := unpinRank(c.selfID, providers, rec.Cid)
+	turn := c.unpinGracePeriod + time.Duration(len(providers)-rank)*(amino.DefaultProvideValidity+3*c.checkInterval)
+
 	if rec.LastAboveTarget.IsZero() {
 		now := c.now()
 		jitter := c.graceJitter()
-		dropDelay := c.distanceDelay(rec.Cid)
 		rec.LastAboveTarget = now
-		rec.UnpinAt = now.Add(c.unpinGracePeriod + dropDelay + jitter)
+		rec.UnpinAt = now.Add(turn + jitter)
 		rec.LastResult = "grace"
-		log.Debugw("grace period started", "cid", rec.Cid, "providers", count, "max", c.replicationMax, "unpinAt", rec.UnpinAt, "dropDelay", dropDelay, "jitter", jitter)
+		log.Debugw("grace period started", "cid", rec.Cid, "providers", count, "max", c.replicationMax, "unpinAt", rec.UnpinAt, "rank", rank, "jitter", jitter)
 		return nil
+	}
+	if due := rec.LastAboveTarget.Add(turn); rec.UnpinAt.Before(due) {
+		rec.UnpinAt = due
 	}
 
 	if c.now().Before(rec.UnpinAt) {
@@ -351,6 +364,12 @@ func (c *Checker) handleWellReplicated(runCtx, lookupCtx context.Context, rec *R
 		}
 		log.Infow("unpinned", "cid", rec.Cid, "providers", count, "max", c.replicationMax)
 		rec.LastResult = "unpinned"
+		// Stop announcing, unless something else still pins the CID.
+		if left, err := c.pins.PinOwnership(lookupCtx, rec.Cid, OnDemandPinName); err == nil && !left.Pinned {
+			if err := c.provider.StopProviding(rec.Cid.Hash()); err != nil {
+				log.Warnw("failed to stop providing after unpin", "cid", rec.Cid, "error", err)
+			}
+		}
 	} else {
 		log.Infow("relinquishing management: pin name changed externally", "cid", rec.Cid)
 		rec.LastResult = "released"
@@ -434,23 +453,15 @@ func (c *Checker) hasStorageBudget(ctx context.Context) bool {
 	return used < limit
 }
 
-// cidDistanceDelay returns how long this node waits beyond UnpinGracePeriod
-// before unpinning c, scaled by the XOR distance between its peer ID and the
-// CID's DHT key. Peers far from the key drop first (≈0 extra delay), the
-// closest possible peer waits the full spread. The delay is deterministic and
-// identical on every node, so replicas drop in distance order instead of all
-// in the same window.
-func cidDistanceDelay(selfID peer.ID, c cid.Cid, spread time.Duration) time.Duration {
-	if spread <= 0 {
-		return 0
+// unpinRank returns how many providers are closer to c than self.
+func unpinRank(self peer.ID, providers []peer.ID, c cid.Cid) int {
+	rank := 0
+	for _, p := range providers {
+		if kb.Closer(p, self, string(c.Hash())) {
+			rank++
+		}
 	}
-	d := kb.Xor(kb.ConvertPeerID(selfID), kb.ConvertKey(string(c.Hash())))
-	keyspace := new(big.Int).Lsh(big.NewInt(1), uint(len(d)*8))
-	q, _ := new(big.Float).Quo(
-		new(big.Float).SetInt(new(big.Int).SetBytes(d)),
-		new(big.Float).SetInt(keyspace),
-	).Float64()
-	return time.Duration((1 - q) * float64(spread))
+	return rank
 }
 
 func PinOwnershipFromPinner(ctx context.Context, p pin.Pinner, c cid.Cid, onDemandName string) (PinOwnership, error) {
@@ -528,4 +539,18 @@ func CountProvidersLive(ctx context.Context, cr routing.ContentRouting, selfID p
 		return count, false
 	}
 	return count, true
+}
+
+// findProviders returns the providers other than self. ok is false if the
+// lookup did not finish.
+func findProviders(ctx context.Context, cr routing.ContentRouting, selfID peer.ID, c cid.Cid, limit int) (providers []peer.ID, ok bool) {
+	seen := make(map[peer.ID]struct{})
+	for pi := range cr.FindProvidersAsync(ctx, c, limit) {
+		if _, dup := seen[pi.ID]; dup || pi.ID == selfID {
+			continue
+		}
+		seen[pi.ID] = struct{}{}
+		providers = append(providers, pi.ID)
+	}
+	return providers, ctx.Err() == nil
 }

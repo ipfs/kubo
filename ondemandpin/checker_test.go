@@ -72,11 +72,17 @@ func (m *mockRouting) FindProvidersAsync(ctx context.Context, c cid.Cid, limit i
 func (m *mockRouting) Provide(context.Context, cid.Cid, bool) error { return nil }
 
 type mockProvider struct {
-	keys []mh.Multihash
+	keys    []mh.Multihash
+	stopped []mh.Multihash
 }
 
 func (m *mockProvider) StartProviding(_ bool, keys ...mh.Multihash) error {
 	m.keys = append(m.keys, keys...)
+	return nil
+}
+
+func (m *mockProvider) StopProviding(keys ...mh.Multihash) error {
+	m.stopped = append(m.stopped, keys...)
 	return nil
 }
 
@@ -131,7 +137,6 @@ func newTestChecker(t *testing.T) (*Checker, *Store, *mockRouting, *mockPins, *f
 	checker.unpinGracePeriod = 200 * time.Millisecond
 	checker.now = clock.Now
 	checker.graceJitter = func() time.Duration { return 0 }
-	checker.distanceDelay = func(c cid.Cid) time.Duration { return 0 }
 
 	return checker, store, r, p, clock, prov
 }
@@ -142,6 +147,21 @@ func providers(n int) []peer.ID {
 		out[i] = peer.ID(string(rune('a' + i)))
 	}
 	return out
+}
+
+// holdAtRank makes checker one of n holders of c, at the given rank by
+// distance (0 is closest to c), with the other holders as providers.
+func holdAtRank(checker *Checker, r *mockRouting, c cid.Cid, n, rank int) {
+	ids := providers(n)
+	var others []peer.ID
+	for _, id := range ids {
+		if unpinRank(id, ids, c) == rank {
+			checker.selfID = id
+		} else {
+			others = append(others, id)
+		}
+	}
+	r.setProviders(c, others...)
 }
 
 // Under-replicated content gets pinned.
@@ -182,7 +202,7 @@ func TestCheckerDoesNotPinInDeadband(t *testing.T) {
 
 func TestCheckerUnpinsAfterGracePeriod(t *testing.T) {
 	ctx := context.Background()
-	checker, store, r, p, clock, _ := newTestChecker(t)
+	checker, store, r, p, clock, prov := newTestChecker(t)
 	c := testCID(t, "recovering")
 
 	require.NoError(t, store.Add(ctx, c))
@@ -192,13 +212,14 @@ func TestCheckerUnpinsAfterGracePeriod(t *testing.T) {
 
 	// Providers recover above max (default 7).
 	clock.Advance(time.Minute)
-	r.setProviders(c, providers(8)...)
+	holdAtRank(checker, r, c, 9, 8)
 	checker.checkAll(ctx)
 	assert.True(t, p.isPinned(c), "not yet past grace period")
 
 	clock.Advance(250 * time.Millisecond)
 	checker.checkAll(ctx)
 	assert.False(t, p.isPinned(c), "past grace period")
+	assert.Equal(t, []mh.Multihash{c.Hash()}, prov.stopped)
 }
 
 func TestCheckerGraceIncludesJitter(t *testing.T) {
@@ -209,7 +230,7 @@ func TestCheckerGraceIncludesJitter(t *testing.T) {
 
 	require.NoError(t, store.Add(ctx, c))
 	require.NoError(t, p.Pin(ctx, c, OnDemandPinName))
-	r.setProviders(c, providers(8)...)
+	holdAtRank(checker, r, c, 9, 8)
 
 	checker.checkAll(ctx)
 	assert.True(t, p.isPinned(c))
@@ -260,7 +281,7 @@ func TestCheckerOwnsPinByNameNotStoreField(t *testing.T) {
 
 	require.NoError(t, store.Add(ctx, c))
 	require.NoError(t, p.Pin(ctx, c, OnDemandPinName))
-	r.setProviders(c, providers(8)...)
+	holdAtRank(checker, r, c, 9, 8)
 
 	checker.checkAll(ctx)
 	assert.True(t, p.isPinned(c), "grace period just started")
@@ -465,7 +486,6 @@ func TestCheckerDryRunDoesNotPinOrUnpin(t *testing.T) {
 	checker.unpinGracePeriod = 200 * time.Millisecond
 	checker.now = clock.Now
 	checker.graceJitter = func() time.Duration { return 0 }
-	checker.distanceDelay = func(c cid.Cid) time.Duration { return 0 }
 
 	c := testCID(t, "dry-run")
 	require.NoError(t, store.Add(ctx, c))
@@ -479,7 +499,7 @@ func TestCheckerDryRunDoesNotPinOrUnpin(t *testing.T) {
 
 	clock.Advance(time.Minute)
 	require.NoError(t, p.Pin(ctx, c, OnDemandPinName))
-	r.setProviders(c, providers(8)...)
+	holdAtRank(checker, r, c, 9, 8)
 	checker.checkAll(ctx)
 	assert.True(t, p.isPinned(c))
 	rec = mustGet(t, store, c)
@@ -494,41 +514,79 @@ func TestCheckerDryRunDoesNotPinOrUnpin(t *testing.T) {
 	assert.Equal(t, "would-unpin", rec.LastResult)
 }
 
-// The distance-based drop delay lands inside [0, spread].
-func TestCidDistanceDelayBounds(t *testing.T) {
-	c := testCID(t, "distance")
-	for _, id := range providers(20) {
-		d := cidDistanceDelay(id, c, 10*time.Second)
-		assert.GreaterOrEqual(t, d, time.Duration(0))
-		assert.LessOrEqual(t, d, 10*time.Second)
-	}
-	assert.Zero(t, cidDistanceDelay(peer.ID("self"), c, 0))
-}
-
-// The drop delay derived from PeerID/CID distance extends UnpinAt past the
-// grace period; identical delay means identical drop time on every node.
-func TestCheckerDistanceDelayOrdersDrop(t *testing.T) {
+// The closest holder unpins last.
+func TestCheckerClosestUnpinsLast(t *testing.T) {
 	ctx := context.Background()
 	checker, store, r, p, clock, _ := newTestChecker(t)
-	checker.distanceDelay = func(c cid.Cid) time.Duration { return 300 * time.Millisecond }
-	c := testCID(t, "far-then-near")
-
+	c := testCID(t, "closest")
 	require.NoError(t, store.Add(ctx, c))
 	require.NoError(t, p.Pin(ctx, c, OnDemandPinName))
-	r.setProviders(c, providers(8)...)
+	holdAtRank(checker, r, c, 10, 0)
 
 	checker.checkAll(ctx)
-	rec := mustGet(t, store, c)
-	// grace 200ms + distance delay 300ms
-	assert.Equal(t, clock.Now().Add(500*time.Millisecond), rec.UnpinAt)
-
-	clock.Advance(250 * time.Millisecond) // past grace, inside distance delay
+	clock.Advance(9 * 48 * time.Hour)
 	checker.checkAll(ctx)
-	assert.True(t, p.isPinned(c), "distance delay must hold the pin")
+	assert.True(t, p.isPinned(c), "nine farther holders go first")
 
-	clock.Advance(300 * time.Millisecond) // past grace + distance delay
+	clock.Advance(time.Hour)
 	checker.checkAll(ctx)
 	assert.False(t, p.isPinned(c))
+}
+
+// Surplus holders unpin farthest first, one provider record lifetime apart.
+func TestCheckerUnpinsFarthestFirst(t *testing.T) {
+	ctx := context.Background()
+	c := testCID(t, "ranked")
+
+	// 10 holders, max is 7: ranks 7, 8 and 9 are surplus
+	farthest, storeF, rF, pF, clockF, _ := newTestChecker(t)
+	second, storeS, rS, pS, clockS, _ := newTestChecker(t)
+	require.NoError(t, storeF.Add(ctx, c))
+	require.NoError(t, storeS.Add(ctx, c))
+	require.NoError(t, pF.Pin(ctx, c, OnDemandPinName))
+	require.NoError(t, pS.Pin(ctx, c, OnDemandPinName))
+	holdAtRank(farthest, rF, c, 10, 9)
+	holdAtRank(second, rS, c, 10, 8)
+
+	farthest.checkAll(ctx)
+	second.checkAll(ctx)
+	clockF.Advance(250 * time.Millisecond) // past the grace period
+	clockS.Advance(250 * time.Millisecond)
+	farthest.checkAll(ctx)
+	second.checkAll(ctx)
+	assert.False(t, pF.isPinned(c), "farthest holder unpins after the grace period")
+	assert.True(t, pS.isPinned(c), "second farthest waits for its turn")
+
+	clockS.Advance(49 * time.Hour)
+	second.checkAll(ctx)
+	assert.False(t, pS.isPinned(c))
+}
+
+type stillPinned struct{ *mockPins }
+
+func (p *stillPinned) Unpin(_ context.Context, c cid.Cid) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pinned[c] = "user-pin"
+	return nil
+}
+
+// A CID that stays pinned some other way keeps being announced.
+func TestCheckerKeepsProvidingWhileStillPinned(t *testing.T) {
+	ctx := context.Background()
+	checker, store, r, p, clock, prov := newTestChecker(t)
+	checker.pins = &stillPinned{p}
+	c := testCID(t, "still-pinned")
+	require.NoError(t, store.Add(ctx, c))
+	require.NoError(t, p.Pin(ctx, c, OnDemandPinName))
+	holdAtRank(checker, r, c, 9, 8)
+
+	checker.checkAll(ctx)
+	clock.Advance(250 * time.Millisecond)
+	checker.checkAll(ctx)
+
+	assert.Equal(t, "unpinned", mustGet(t, store, c).LastResult)
+	assert.Empty(t, prov.stopped)
 }
 
 // UnpinEnabled=false still pins under-replicated CIDs but never unpins,

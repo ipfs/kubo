@@ -49,6 +49,9 @@ func TestValidateOnDemandPinningRouting(t *testing.T) {
 }
 
 func TestValidateOnDemandPinningProvide(t *testing.T) {
-	assert.NoError(t, ValidateOnDemandPinningProvide(true))
-	assert.ErrorContains(t, ValidateOnDemandPinningProvide(false), "Provide.Enabled")
+	assert.NoError(t, ValidateOnDemandPinningProvide(true, "pinned"))
+	assert.NoError(t, ValidateOnDemandPinningProvide(true, "roots"))
+	assert.ErrorContains(t, ValidateOnDemandPinningProvide(false, "pinned"), "Provide.Enabled")
+	assert.ErrorContains(t, ValidateOnDemandPinningProvide(true, "all"), "Provide.Strategy")
+	assert.ErrorContains(t, ValidateOnDemandPinningProvide(true, "mfs"), "Provide.Strategy")
 }

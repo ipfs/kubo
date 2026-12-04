@@ -622,10 +622,9 @@ stay above a maximum for a grace period. Values between min and max are left
 alone. Provider counts come from `FindProviders`, not from the peer routing
 table.
 
-Replicas do not all drop at once: after the grace period each node adds a
-delay scaled by the XOR distance between its peer ID and the CID's DHT key,
-so the farthest replicas release first and the closest hold longest (plus a
-short random delay).
+Replicas do not all drop at once: nodes rank the providers by the XOR
+distance between peer ID and the CID's DHT key and unpin farthest first, one
+provider record lifetime (48h) apart.
 
 It is a decentralized and uncoordinated sibling of
 [ipfs-cluster replication factors](https://ipfscluster.io/documentation/guides/pinning/#replication-factors):
@@ -645,8 +644,11 @@ The feature consists of:
   pins apart from user pins and will never remove a pin it did not create.
 
 When the checker pins a CID it publishes a DHT provider record (via
-`StartProviding`) so other peers can discover the content on this node.
-Requires `Provide.Enabled`.
+`StartProviding`) so other peers can discover the content on this node,
+and stops refreshing it (via `StopProviding`) when it unpins.
+Requires `Provide.Enabled` and a `Provide.Strategy` that includes `pinned` or
+`roots`: with the default `all`, unpinned blocks stay announced until they are
+garbage-collected.
 
 **Security consideration**: DHT provider counts can be gamed via Sybil
 attacks. An attacker could inflate provider counts to trick nodes into
@@ -660,6 +662,7 @@ the unpin decision).
 
 ```
 ipfs config --json Experimental.OnDemandPinningEnabled true
+ipfs config Provide.Strategy pinned
 ```
 
 ### Configuring
@@ -694,7 +697,7 @@ ipfs pin ondemand rm QmExample
 ### Road to being a real feature
 
 - [ ] Needs more people to use and report on how well it works
-- [ ] Needs integration tests in `test/cli/`
+- [ ] Needs to work with the default `Provide.Strategy` (`all`)
 - [ ] Needs UI support in ipfs-webui / IPFS Desktop
 - [ ] Evaluate Sybil resilience and whether additional mitigations are needed
 

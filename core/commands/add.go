@@ -349,7 +349,7 @@ https://github.com/ipfs/kubo/blob/master/docs/config.md#import
 
 		// Validate pin name
 		if pinNameSet {
-			if err := cmdutils.ValidatePinName(pinName); err != nil {
+			if err := cmdutils.ValidateNewPinName(pinName); err != nil {
 				return err
 			}
 		}
