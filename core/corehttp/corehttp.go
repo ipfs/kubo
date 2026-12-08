@@ -95,6 +95,25 @@ func Serve(node *core.IpfsNode, lis net.Listener, options ...ServeOption) error 
 //
 // Passing nil for ready is equivalent to calling Serve().
 func ServeWithReady(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}, options ...ServeOption) error {
+	return serve(node, lis, ready, nil, options...)
+}
+
+// ServeH2CWithReady is like ServeWithReady, and the server also accepts
+// cleartext HTTP/2 (h2c, by prior knowledge) next to HTTP/1.1 on the listener.
+//
+// A client that holds many long-lived responses, such as one "pubsub sub"
+// per topic, needs one TCP connection for each of them over HTTP/1.1, and
+// runs out of local ports at a few tens of thousands. Over HTTP/2 they share
+// connections.
+func ServeH2CWithReady(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}, options ...ServeOption) error {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	return serve(node, lis, ready, protocols, options...)
+}
+
+// serve runs the server. A nil protocols leaves net/http's default.
+func serve(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}, protocols *http.Protocols, options ...ServeOption) error {
 	// make sure we close this no matter what.
 	defer lis.Close()
 
@@ -115,7 +134,8 @@ func ServeWithReady(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}
 	}
 
 	server := &http.Server{
-		Handler: handler,
+		Handler:   handler,
+		Protocols: protocols,
 	}
 
 	var serverError error
