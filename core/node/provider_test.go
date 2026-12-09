@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ipfs/go-datastore"
+	"github.com/ipfs/kubo/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +87,77 @@ func TestReadLastUniqueCount_corruptLengthReturnsZero(t *testing.T) {
 			// and falls back to 0 instead of panicking on a short read.
 			got := readLastUniqueCount(ds)
 			assert.Equal(t, uint64(0), got)
+		})
+	}
+}
+
+// TestHasDHTClient pins the provider selection decision against the "dhtc"
+// dependency that BaseRouting actually provides. Routing.Type=custom builds a
+// routing.Composer, which never exposes a dual DHT, so the sweep provider must
+// not be selected even when Routing.Routers lists DHT routers. Selecting it
+// there yields a NoopProvider and silently drops every provide (#11482).
+func TestHasDHTClient(t *testing.T) {
+	httpRouter := config.RouterParser{Router: config.Router{
+		Type:       config.RouterTypeHTTP,
+		Parameters: &config.HTTPRouterParams{Endpoint: "http://127.0.0.1:1234"},
+	}}
+	dhtRouter := config.RouterParser{Router: config.Router{
+		Type:       config.RouterTypeDHT,
+		Parameters: &config.DHTRouterParams{Mode: config.DHTModeClient},
+	}}
+	// A parallel composite that reaches a DHT router through a child. The old
+	// implementation walked these children and answered true for custom
+	// routing, which is exactly the misdetection this test guards.
+	parallelWithDHT := config.RouterParser{Router: config.Router{
+		Type: config.RouterTypeParallel,
+		Parameters: &config.ComposableRouterParams{
+			Routers: []config.ConfigRouter{{RouterName: "dht"}},
+		},
+	}}
+
+	tests := []struct {
+		name    string
+		routing config.Routing
+		want    bool
+	}{
+		{"unset defaults to auto", config.Routing{}, true},
+		{"auto", config.Routing{Type: config.NewOptionalString("auto")}, true},
+		{"autoclient", config.Routing{Type: config.NewOptionalString("autoclient")}, true},
+		{"dht", config.Routing{Type: config.NewOptionalString("dht")}, true},
+		{"dhtclient", config.Routing{Type: config.NewOptionalString("dhtclient")}, true},
+		{"dhtserver", config.Routing{Type: config.NewOptionalString("dhtserver")}, true},
+		{"none", config.Routing{Type: config.NewOptionalString("none")}, false},
+		{"delegated", config.Routing{Type: config.NewOptionalString("delegated")}, false},
+		{
+			name: "custom with HTTP router only",
+			routing: config.Routing{
+				Type:    config.NewOptionalString("custom"),
+				Routers: config.Routers{"http": httpRouter},
+			},
+			want: false,
+		},
+		{
+			name: "custom with a DHT router",
+			routing: config.Routing{
+				Type:    config.NewOptionalString("custom"),
+				Routers: config.Routers{"http": httpRouter, "dht": dhtRouter},
+			},
+			want: false,
+		},
+		{
+			name: "custom with a DHT router behind a parallel composite",
+			routing: config.Routing{
+				Type:    config.NewOptionalString("custom"),
+				Routers: config.Routers{"dht": dhtRouter, "parallel": parallelWithDHT},
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{Routing: tt.routing}
+			assert.Equal(t, tt.want, hasDHTClient(cfg))
 		})
 	}
 }
