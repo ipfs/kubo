@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ipfs/go-cid"
 	"github.com/ipfs/go-test/random"
 	"github.com/ipfs/kubo/test/cli/harness"
 	"github.com/stretchr/testify/assert"
@@ -1692,6 +1696,135 @@ func TestHTTPOnlyProviderWithSweepEnabled(t *testing.T) {
 	// LegacyProvider outputs "TotalReprovides:" in its stats
 	assert.Contains(t, statRes.Stdout.String(), "TotalReprovides:",
 		"should show legacy provider stats")
+}
+
+// TestCustomRoutingProviderSelection tests that content is announced to the
+// router a custom method points at when Routing.Routers also lists a DHT
+// router.
+//
+// Routing.Type=custom builds a routing.Composer, which never produces the
+// "dhtc" dependency the sweep provider needs, so provider selection there must
+// fall back to the legacy provider no matter what the router list contains.
+// Before this was pinned, a custom config with any DHT router selected the
+// sweep provider, received a NoopProvider, and `ipfs provide once` reported
+// "queued" while announcing nothing at all.
+//
+// This is a regression test for https://github.com/ipfs/kubo/issues/11482
+func TestCustomRoutingProviderSelection(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name        string
+		withDHT     bool
+		sweepConfig string
+	}
+
+	tests := []testCase{
+		// HTTP-only custom routing: the #11089 case, guarded from regressing.
+		{name: "HTTP router only", withDHT: false},
+		// Provide points at the HTTP router while find-peers uses a DHT
+		// router. This is the exact shape reported in #11482.
+		{name: "HTTP provide with DHT router listed", withDHT: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Track provide requests received by the mock HTTP router. The
+			// request bodies are kept so the assertion can check that the
+			// announced CID is the one this subtest created.
+			var mu sync.Mutex
+			var provideBodies []string
+			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if (r.Method == http.MethodPut || r.Method == http.MethodPost) &&
+					strings.HasPrefix(r.URL.Path, "/routing/v1/providers") {
+					body, _ := io.ReadAll(r.Body)
+					mu.Lock()
+					provideBodies = append(provideBodies, string(body))
+					mu.Unlock()
+					w.WriteHeader(http.StatusOK)
+				} else if strings.HasPrefix(r.URL.Path, "/routing/v1/providers") && r.Method == http.MethodGet {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					w.WriteHeader(http.StatusOK)
+				} else {
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer mockServer.Close()
+
+			h := harness.NewT(t)
+			node := h.NewNode().Init()
+
+			// Sweep is enabled by default since v0.39; set it explicitly so the
+			// provider selection decision is exercised rather than implied.
+			node.SetIPFSConfig("Provide.DHT.SweepEnabled", true)
+			node.SetIPFSConfig("Provide.Enabled", true)
+
+			routers := map[string]any{
+				"HTTPRouter": map[string]any{
+					"Type":       "http",
+					"Parameters": map[string]any{"Endpoint": mockServer.URL},
+				},
+			}
+			methods := map[string]any{
+				"provide":        map[string]any{"RouterName": "HTTPRouter"},
+				"find-providers": map[string]any{"RouterName": "HTTPRouter"},
+				"find-peers":     map[string]any{"RouterName": "HTTPRouter"},
+				"get-ipns":       map[string]any{"RouterName": "HTTPRouter"},
+				"put-ipns":       map[string]any{"RouterName": "HTTPRouter"},
+			}
+			if tc.withDHT {
+				// A DHT router that no method needs. Its presence alone used to
+				// flip provider selection to the sweep provider.
+				routers["DHTRouter"] = map[string]any{
+					"Type":       "dht",
+					"Parameters": map[string]any{"Mode": "client", "PublicIPNetwork": false},
+				}
+				methods["find-peers"] = map[string]any{"RouterName": "DHTRouter"}
+			}
+
+			node.SetIPFSConfig("Routing", map[string]any{
+				"Type":    "custom",
+				"Routers": routers,
+				"Methods": methods,
+			})
+			node.StartDaemon()
+			defer node.StopDaemon()
+
+			addedCid := node.IPFSAddStr(fmt.Sprintf("custom-routing-provider-selection-%s", tc.name))
+
+			// `ipfs add` prints a CIDv0 while provider records carry the same
+			// multihash as a CIDv1 raw record, so compare the multihash rather
+			// than the string form.
+			parsedCid, err := cid.Decode(addedCid)
+			require.NoError(t, err)
+			wantKey := cid.NewCidV1(cid.Raw, parsedCid.Hash()).String()
+
+			res := node.RunIPFS("provide", "once", addedCid)
+			assert.Equal(t, 0, res.ExitCode(), "provide once should succeed")
+			assert.Contains(t, res.Stdout.String(), "queued",
+				"provide once should report the CID as queued")
+
+			// The announcement is asynchronous; wait for the router to see it
+			// instead of asserting on a fixed sleep.
+			require.Eventually(t, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.ContainsFunc(provideBodies, func(b string) bool {
+					return strings.Contains(b, wantKey)
+				})
+			}, 30*time.Second, 100*time.Millisecond,
+				"HTTP router should receive a provide record containing %s", wantKey)
+
+			// The legacy provider is the only one that can serve custom routing,
+			// so its stats shape is the observable proof of the selection.
+			statRes := node.RunIPFS("provide", "stat")
+			assert.Equal(t, 0, statRes.ExitCode(), "provide stat should succeed")
+			assert.Contains(t, statRes.Stdout.String(), "TotalReprovides:",
+				"custom routing should run on the legacy provider")
+		})
+	}
 }
 
 // TestProviderKeystoreDatastoreCompaction verifies that the SweepingProvider's

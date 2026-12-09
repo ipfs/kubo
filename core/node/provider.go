@@ -1111,46 +1111,20 @@ See docs: https://github.com/ipfs/kubo/blob/master/docs/config.md#providedhtmaxw
 
 // ONLINE/OFFLINE
 
-// hasDHTRouting checks if the routing configuration includes a DHT component.
-// Returns false for HTTP-only custom routing configurations (e.g., Routing.Type="custom"
-// with only HTTP routers). This is used to determine whether SweepingProviderOpt
-// can be used, since it requires a DHT client.
-func hasDHTRouting(cfg *config.Config) bool {
-	routingType := cfg.Routing.Type.WithDefault(config.DefaultRoutingType)
-	switch routingType {
+// hasDHTClient reports whether the node builds a DHT client for the "dhtc"
+// dependency that SweepingProviderOpt consumes. Only the routing types that
+// construct a dual DHT expose it. Routing.Type=custom builds a routing.Composer
+// instead, and BaseRouting (core/node/libp2p/routing.go) derives "dhtc" from a
+// *dual.DHT only, so the dependency stays nil even when Routing.Routers lists a
+// DHT router. Selecting the sweep provider there would hand it a nil client and
+// silently downgrade to NoopProvider, which is the bug in #11482.
+func hasDHTClient(cfg *config.Config) bool {
+	switch cfg.Routing.Type.WithDefault(config.DefaultRoutingType) {
 	case "auto", "autoclient", "dht", "dhtclient", "dhtserver":
 		return true
-	case "custom":
-		// Check if any router in custom config is DHT-based
-		for _, router := range cfg.Routing.Routers {
-			if routerIncludesDHT(router, cfg) {
-				return true
-			}
-		}
-		return false
-	default: // "none", "delegated"
+	default: // "custom", "none", "delegated"
 		return false
 	}
-}
-
-// routerIncludesDHT recursively checks if a router configuration includes DHT.
-// Handles parallel and sequential composite routers by checking their children.
-func routerIncludesDHT(rp config.RouterParser, cfg *config.Config) bool {
-	switch rp.Type {
-	case config.RouterTypeDHT:
-		return true
-	case config.RouterTypeParallel, config.RouterTypeSequential:
-		if children, ok := rp.Parameters.(*config.ComposableRouterParams); ok {
-			for _, child := range children.Routers {
-				if childRouter, exists := cfg.Routing.Routers[child.RouterName]; exists {
-					if routerIncludesDHT(childRouter, cfg) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
 }
 
 // OnlineProviders groups units managing provide routing records online
@@ -1172,13 +1146,15 @@ func OnlineProviders(provide bool, cfg *config.Config) fx.Option {
 	}
 
 	sweepEnabled := cfg.Provide.DHT.SweepEnabled.WithDefault(config.DefaultProvideDHTSweepEnabled)
-	dhtAvailable := hasDHTRouting(cfg)
+	dhtClientAvailable := hasDHTClient(cfg)
 
-	// Use SweepingProvider only when both sweep is enabled AND DHT is available.
-	// For HTTP-only routing (e.g., Routing.Type="custom" with only HTTP routers),
-	// fall back to LegacyProvider which works with ProvideManyRouter.
-	// See https://github.com/ipfs/kubo/issues/11089
-	if sweepEnabled && dhtAvailable {
+	// Use SweepingProvider only when both sweep is enabled AND a DHT client is
+	// available. Custom routing (Routing.Type=custom) has no "dhtc" dependency,
+	// and HTTP-only routing has no ProvideManyRouter, so both fall back to
+	// LegacyProvider, which works with the routing.Composer built from
+	// Routing.Routers. See https://github.com/ipfs/kubo/issues/11089 and
+	// https://github.com/ipfs/kubo/issues/11482
+	if sweepEnabled && dhtClientAvailable {
 		opts = append(opts, SweepingProviderOpt(cfg))
 	} else {
 		reprovideInterval := cfg.Provide.DHT.Interval.WithDefault(config.DefaultProvideDHTInterval)
