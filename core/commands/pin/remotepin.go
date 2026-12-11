@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	config "github.com/ipfs/kubo/config"
 	"github.com/ipfs/kubo/core/commands/cmdenv"
 	"github.com/ipfs/kubo/core/commands/cmdutils"
+	"github.com/ipfs/kubo/repo"
 	fsrepo "github.com/ipfs/kubo/repo/fsrepo"
 	"github.com/libp2p/go-libp2p/core/host"
 	peer "github.com/libp2p/go-libp2p/core/peer"
@@ -501,27 +504,19 @@ TIP:
 		}
 		key := req.Arguments[2]
 
-		cfg, err := repo.Config()
-		if err != nil {
-			return err
-		}
-		if cfg.Pinning.RemoteServices != nil {
-			if _, present := cfg.Pinning.RemoteServices[name]; present {
+		return updateRemoteServices(repo, func(services map[string]config.RemotePinningService) error {
+			if _, present := services[name]; present {
 				return fmt.Errorf("service already present")
 			}
-		} else {
-			cfg.Pinning.RemoteServices = map[string]config.RemotePinningService{}
-		}
-
-		cfg.Pinning.RemoteServices[name] = config.RemotePinningService{
-			API: config.RemotePinningServiceAPI{
-				Endpoint: endpoint,
-				Key:      key,
-			},
-			Policies: config.RemotePinningServicePolicies{},
-		}
-
-		return repo.SetConfig(cfg)
+			services[name] = config.RemotePinningService{
+				API: config.RemotePinningServiceAPI{
+					Endpoint: endpoint,
+					Key:      key,
+				},
+				Policies: config.RemotePinningServicePolicies{},
+			}
+			return nil
+		})
 	},
 }
 
@@ -551,15 +546,38 @@ var rmRemotePinServiceCmd = &cmds.Command{
 		}
 		name := req.Arguments[0]
 
-		cfg, err := repo.Config()
-		if err != nil {
-			return err
-		}
-		if cfg.Pinning.RemoteServices != nil {
-			delete(cfg.Pinning.RemoteServices, name)
-		}
-		return repo.SetConfig(cfg)
+		return updateRemoteServices(repo, func(services map[string]config.RemotePinningService) error {
+			delete(services, name)
+			return nil
+		})
 	},
+}
+
+// remoteServicesMu serializes updates of Pinning.RemoteServices, so that
+// concurrent requests don't overwrite each other's changes.
+var remoteServicesMu sync.Mutex
+
+// updateRemoteServices applies update to a copy of Pinning.RemoteServices and
+// saves the result. The config returned by Repo.Config is shared with the
+// rest of the node and must not be modified in place. The whole value of the
+// key is written, because Repo.SetConfig merges maps with the ones in the
+// config file and would bring removed services back.
+func updateRemoteServices(r repo.Repo, update func(services map[string]config.RemotePinningService) error) error {
+	remoteServicesMu.Lock()
+	defer remoteServicesMu.Unlock()
+
+	cfg, err := r.Config()
+	if err != nil {
+		return err
+	}
+	services := maps.Clone(cfg.Pinning.RemoteServices)
+	if services == nil {
+		services = map[string]config.RemotePinningService{}
+	}
+	if err := update(services); err != nil {
+		return err
+	}
+	return r.SetConfigKey(config.RemoteServicesPath, services)
 }
 
 var lsRemotePinServiceCmd = &cmds.Command{
