@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,6 +219,77 @@ func TestRemotePinning(t *testing.T) {
 		node.IPFS("pin", "remote", "service", "rm", "svc")
 		res := node.IPFS("pin", "remote", "service", "ls")
 		assert.NotContains(t, res.Stdout.String(), "svc")
+	})
+
+	t.Run("pin remote service rm is persisted in the config file", func(t *testing.T) {
+		t.Parallel()
+		node := harness.NewT(t).NewNode().Init()
+		node.IPFS("pin", "remote", "service", "add", "svc", "https://example.com", authToken)
+		node.IPFS("pin", "remote", "service", "add", "other", "https://example.org", authToken)
+
+		// without a daemon
+		node.IPFS("pin", "remote", "service", "rm", "svc")
+		services := node.ReadConfig().Pinning.RemoteServices
+		assert.NotContains(t, services, "svc")
+		assert.Contains(t, services, "other")
+
+		// with a daemon, and after a restart
+		node.StartDaemon()
+		defer node.StopDaemon()
+		node.IPFS("pin", "remote", "service", "rm", "other")
+		assert.Empty(t, node.ReadConfig().Pinning.RemoteServices)
+		node.StopDaemon().StartDaemon()
+		res := node.IPFS("pin", "remote", "service", "ls")
+		assert.Empty(t, strings.TrimSpace(res.Stdout.String()))
+	})
+
+	t.Run("concurrent pin remote service add and rm", func(t *testing.T) {
+		t.Parallel()
+		const count = 20
+		node := harness.NewT(t).NewNode().Init()
+		for i := range count {
+			node.IPFS("pin", "remote", "service", "add", fmt.Sprintf("old%d", i), "https://example.com", authToken)
+		}
+		node.StartDaemon()
+		defer node.StopDaemon()
+
+		apiURL := node.APIURL()
+		var wg sync.WaitGroup
+		for i := range count {
+			add := "/api/v0/pin/remote/service/add?arg=" + fmt.Sprintf("new%d", i) + "&arg=" + url.QueryEscape("https://example.com") + "&arg=" + authToken
+			rm := "/api/v0/pin/remote/service/rm?arg=" + fmt.Sprintf("old%d", i)
+			for _, path := range []string{add, rm} {
+				wg.Go(func() {
+					// errors are checked below: a crashed daemon drops the connection
+					resp, err := http.Post(apiURL+path, "", nil)
+					if err == nil {
+						resp.Body.Close()
+					}
+				})
+			}
+		}
+		wg.Wait()
+
+		resp, err := http.Post(apiURL+"/api/v0/version", "", nil)
+		require.NoError(t, err, "daemon crashed")
+		resp.Body.Close()
+		want := make([]string, 0, count)
+		for i := range count {
+			want = append(want, fmt.Sprintf("new%d", i))
+		}
+		inFile := slices.Collect(maps.Keys(node.ReadConfig().Pinning.RemoteServices))
+		assert.ElementsMatch(t, want, inFile)
+
+		var list struct {
+			RemoteServices []struct{ Service string }
+		}
+		res := node.IPFS("pin", "remote", "service", "ls", "--enc=json")
+		require.NoError(t, json.Unmarshal(res.Stdout.Bytes(), &list))
+		inMemory := make([]string, 0, len(list.RemoteServices))
+		for _, s := range list.RemoteServices {
+			inMemory = append(inMemory, s.Service)
+		}
+		assert.ElementsMatch(t, want, inMemory)
 	})
 
 	t.Run("remote pinning", func(t *testing.T) {
