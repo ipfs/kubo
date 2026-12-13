@@ -265,6 +265,53 @@ func MonitorDeadListeners(swarmListen, addrFilters, noAnnounce []string) func(fx
 	}
 }
 
+// newNoAnnounceMatcher parses `Addresses.NoAnnounce` once and returns a
+// predicate that reports whether an address must not be announced: either an
+// exact multiaddr match or an address whose IP falls inside an `/ipcidr/` entry.
+func newNoAnnounceMatcher(noAnnounce []string) (func(ma.Multiaddr) bool, error) {
+	filters := ma.NewFilters()
+	noAnnAddrs := map[string]struct{}{}
+	for _, addr := range noAnnounce {
+		f, err := mamask.NewMask(addr)
+		if err == nil {
+			filters.AddFilter(*f, ma.ActionDeny)
+			continue
+		}
+		maddr, err := ma.NewMultiaddr(addr)
+		if err != nil {
+			return nil, err
+		}
+		noAnnAddrs[string(maddr.Bytes())] = struct{}{}
+	}
+	return func(maddr ma.Multiaddr) bool {
+		// check for exact matches
+		if _, ok := noAnnAddrs[string(maddr.Bytes())]; ok {
+			return true
+		}
+		// check for /ipcidr matches
+		return filters.AddrBlocked(maddr)
+	}, nil
+}
+
+// composeForgeAddrsFactory runs the AutoTLS (p2p-forge) address factory and
+// then the announce filters. Addresses covered by `Addresses.NoAnnounce` are
+// dropped before forge sees them: with `AutoTLS.ShortAddrs` forge rewrites a
+// `/ip4/A.B.C.D/.../tls/sni/*.libp2p.direct/ws` listener into
+// `/dns4/a-b-c-d.<peerid>.libp2p.direct/...`, which has no IP component left
+// for an `/ipcidr/` rule to match. Filtering the input keeps forge from
+// deriving an address out of a blocked IP.
+func composeForgeAddrsFactory(forge p2pbhost.AddrsFactory, isNoAnnounced func(ma.Multiaddr) bool, announce p2pbhost.AddrsFactory) p2pbhost.AddrsFactory {
+	return func(multiaddrs []ma.Multiaddr) []ma.Multiaddr {
+		allowed := make([]ma.Multiaddr, 0, len(multiaddrs))
+		for _, maddr := range multiaddrs {
+			if !isNoAnnounced(maddr) {
+				allowed = append(allowed, maddr)
+			}
+		}
+		return announce(forge(allowed))
+	}
+}
+
 func makeAddrsFactory(announce []string, appendAnnounce []string, noAnnounce []string) (p2pbhost.AddrsFactory, error) {
 	var err error                     // To assign to the slice in the for loop
 	existing := make(map[string]bool) // To avoid duplicates
@@ -291,19 +338,9 @@ func makeAddrsFactory(announce []string, appendAnnounce []string, noAnnounce []s
 		appendAnnAddrs = append(appendAnnAddrs, appendAddr)
 	}
 
-	filters := ma.NewFilters()
-	noAnnAddrs := map[string]bool{}
-	for _, addr := range noAnnounce {
-		f, err := mamask.NewMask(addr)
-		if err == nil {
-			filters.AddFilter(*f, ma.ActionDeny)
-			continue
-		}
-		maddr, err := ma.NewMultiaddr(addr)
-		if err != nil {
-			return nil, err
-		}
-		noAnnAddrs[string(maddr.Bytes())] = true
+	isNoAnnounced, err := newNoAnnounceMatcher(noAnnounce)
+	if err != nil {
+		return nil, err
 	}
 
 	return func(allAddrs []ma.Multiaddr) []ma.Multiaddr {
@@ -325,10 +362,7 @@ func makeAddrsFactory(announce []string, appendAnnounce []string, noAnnounce []s
 			if len(maddr) == 0 {
 				continue
 			}
-			// check for exact matches
-			ok := noAnnAddrs[string(maddr.Bytes())]
-			// check for /ipcidr matches
-			if !ok && !filters.AddrBlocked(maddr) {
+			if !isNoAnnounced(maddr) {
 				out = append(out, maddr)
 			}
 		}
@@ -350,11 +384,11 @@ func AddrsFactory(announce []string, appendAnnounce []string, noAnnounce []strin
 		if params.ForgeMgr == nil {
 			addrsFactory = announceAddrsFactory
 		} else {
-			addrsFactory = func(multiaddrs []ma.Multiaddr) []ma.Multiaddr {
-				forgeProcessing := params.ForgeMgr.AddressFactory()(multiaddrs)
-				announceProcessing := announceAddrsFactory(forgeProcessing)
-				return announceProcessing
+			isNoAnnounced, err := newNoAnnounceMatcher(noAnnounce)
+			if err != nil {
+				return opts, err
 			}
+			addrsFactory = composeForgeAddrsFactory(params.ForgeMgr.AddressFactory(), isNoAnnounced, announceAddrsFactory)
 		}
 		opts.Opts = append(opts.Opts, libp2p.AddrsFactory(addrsFactory))
 		return
