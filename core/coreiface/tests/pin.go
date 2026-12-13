@@ -2,9 +2,12 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ipfs/boxo/path"
 	"github.com/ipfs/go-cid"
@@ -30,6 +33,7 @@ func (tp *TestSuite) TestPin(t *testing.T) {
 	t.Run("TestPinLsPrecedence", tp.TestPinLsPrecedence)
 	t.Run("TestPinIsPinned", tp.TestPinIsPinned)
 	t.Run("TestPinNames", tp.TestPinNames)
+	t.Run("TestPinLsAllRemovedDuringWalk", tp.TestPinLsAllRemovedDuringWalk)
 }
 
 func (tp *TestSuite) TestPinAdd(t *testing.T) {
@@ -390,6 +394,84 @@ func (tp *TestSuite) TestPinIsPinned(t *testing.T) {
 	assertIsPinned(t, ctx, api, newIPLDPath(t, grandparent.Cid()), "direct")
 	assertIsPinned(t, ctx, api, newIPLDPath(t, parent.Cid()), "recursive")
 	assertIsPinned(t, ctx, api, newIPLDPath(t, leaf.Cid()), "indirect")
+}
+
+// TestPinLsAllRemovedDuringWalk checks that pin ls does not wait for the
+// blocks of a recursive pin that was removed, with its blocks, after pin ls
+// listed it but before it walked its DAG.
+func (tp *TestSuite) TestPinLsAllRemovedDuringWalk(t *testing.T) {
+	ctx := t.Context()
+	// online, so a missing block is looked up on the network
+	apis, err := tp.MakeAPISwarm(t, ctx, 1)
+	require.NoError(t, err)
+	api := apis[0]
+
+	var roots [2]cid.Cid
+	var leaves [2][]cid.Cid
+	for i := range roots {
+		var links []string
+		for j := range 4 {
+			stat, err := api.Block().Put(ctx, strings.NewReader(fmt.Sprintf("pin %d leaf %d", i, j)))
+			require.NoError(t, err)
+			leaves[i] = append(leaves[i], stat.Path().RootCid())
+			links = append(links, `{"/": "`+stat.Path().RootCid().String()+`"}`)
+		}
+		root, err := ipldcbor.FromJSON(strings.NewReader(`{"links": [`+strings.Join(links, ",")+`]}`), math.MaxUint64, -1)
+		require.NoError(t, err)
+		require.NoError(t, api.Dag().Add(ctx, root))
+		require.NoError(t, api.Pin().Add(ctx, path.FromCid(root.Cid())))
+		roots[i] = root.Cid()
+	}
+
+	lsCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pins := make(chan iface.Pin)
+	lsErr := make(chan error, 1)
+	go func() {
+		lsErr <- api.Pin().Ls(lsCtx, pins)
+	}()
+
+	// Recursive pins come first, then their DAGs are walked one after the
+	// other. Not reading past the first indirect pin holds the walk of the
+	// first DAG, while the other pin is removed.
+	var first iface.Pin
+	for p := range pins {
+		if p.Type() == "indirect" {
+			first = p
+			break
+		}
+	}
+	require.NotNil(t, first)
+
+	kept, removed := 0, 1
+	if slices.Contains(leaves[1], first.Path().RootCid()) {
+		kept, removed = 1, 0
+	}
+	require.NoError(t, api.Pin().Rm(ctx, path.FromCid(roots[removed])))
+	require.NoError(t, api.Block().Rm(ctx, path.FromCid(roots[removed])))
+	for _, c := range leaves[removed] {
+		require.NoError(t, api.Block().Rm(ctx, path.FromCid(c)))
+	}
+
+	indirect := cid.NewSet()
+	indirect.Add(first.Path().RootCid())
+	timeout := time.After(30 * time.Second)
+	for done := false; !done; {
+		select {
+		case p, ok := <-pins:
+			if !ok {
+				done = true
+			} else if p.Type() == "indirect" {
+				indirect.Add(p.Path().RootCid())
+			}
+		case <-timeout:
+			t.Fatal("pin ls did not return after a pin and its blocks were removed during the walk")
+		}
+	}
+	require.NoError(t, <-lsErr)
+	for _, c := range leaves[kept] {
+		require.True(t, indirect.Has(c), "%s should be listed as indirect", c)
+	}
 }
 
 type cidContainer interface {

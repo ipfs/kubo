@@ -11,6 +11,7 @@ import (
 	"github.com/ipfs/boxo/path"
 	pin "github.com/ipfs/boxo/pinning/pinner"
 	"github.com/ipfs/go-cid"
+	ipld "github.com/ipfs/go-ipld-format"
 	coreiface "github.com/ipfs/kubo/core/coreiface"
 	caopts "github.com/ipfs/kubo/core/coreiface/options"
 	"go.opentelemetry.io/otel/attribute"
@@ -336,15 +337,18 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 		if len(rkeys) == 0 {
 			return nil
 		}
-		var addErr error
 		walkingSet := cid.NewSet()
-		for _, k := range rkeys {
-			err = merkledag.Walk(
-				ctx, merkledag.GetLinksWithDAG(api.dag), k,
+		var walked []cid.Cid
+		walk := func(dag ipld.NodeGetter, k cid.Cid) error {
+			var addErr error
+			walked = walked[:0]
+			err := merkledag.Walk(
+				ctx, merkledag.GetLinksWithDAG(dag), k,
 				func(c cid.Cid) bool {
 					if !walkingSet.Visit(c) {
 						return false
 					}
+					walked = append(walked, c)
 					if emittedSet.Has(c) {
 						return true // skipped
 					}
@@ -353,11 +357,38 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 				},
 				merkledag.SkipRoot(), merkledag.Concurrent(),
 			)
+			if err == nil {
+				err = addErr
+			}
+			if err != nil {
+				// the walk stopped early, so the children of the nodes it
+				// visited may be missing: let a later walk visit them again
+				for _, c := range walked {
+					walkingSet.Remove(c)
+				}
+			}
+			return err
+		}
+
+		// No pin lock is held here, so a pin listed above may be removed and
+		// its blocks deleted before its DAG is walked. Walk the local blocks
+		// first so that such a pin is not looked up on the network forever.
+		offlineDAG := merkledag.NewDAGService(bserv.New(api.blockstore, offline.Exchange(api.blockstore)))
+		for _, k := range rkeys {
+			err = walk(offlineDAG, k)
+			if ipld.IsNotFound(err) {
+				var pinned bool
+				_, pinned, err = api.pinning.IsPinnedWithType(ctx, k, pin.Recursive)
+				if err != nil {
+					return err
+				}
+				if !pinned {
+					continue
+				}
+				err = walk(api.dag, k)
+			}
 			if err != nil {
 				return err
-			}
-			if addErr != nil {
-				return addErr
 			}
 		}
 	}
