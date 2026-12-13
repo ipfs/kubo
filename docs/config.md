@@ -412,6 +412,8 @@ announce these addresses and strips them from libp2p identify, the DHT
 self-record, and the signed peer record. Matching entries in
 [`Addresses.Announce`](#addressesannounce) and
 [`Addresses.AppendAnnounce`](#addressesappendannounce) are removed as well.
+`/ipcidr/` rules also cover the AutoTLS `/dnsX/*.libp2p.direct` addresses
+derived from a blocked IP.
 
 This is the **publish-side** filter: it controls what other peers learn about
 this node's addresses. It does not affect what this node dials. For the

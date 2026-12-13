@@ -3,7 +3,11 @@ package libp2p
 import (
 	"testing"
 
+	p2pforge "github.com/ipshipyard/p2p-forge/client"
+	"github.com/libp2p/go-libp2p/core/peer"
+	p2pbhost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/stretchr/testify/require"
 )
 
@@ -291,5 +295,142 @@ func TestMakeAddrsFactoryDropsEmptyMultiaddrs(t *testing.T) {
 		if len(a) == 0 {
 			t.Fatalf("factory returned an empty multiaddr at index %d", i)
 		}
+	}
+}
+
+// testForgePeerID is a fixed peer ID so short forge addresses are reproducible.
+const testForgePeerID = "12D3KooWD3eckifWpRn9wQpMG9R9hX3sD158z7EqHWmweQAJU5SA"
+
+// forgeWSS is the component p2p-forge listeners carry before the factory
+// rewrites them.
+var forgeWSS = ma.StringCast("/tls/sni/*.libp2p.direct/ws")
+
+// shortForgeAddr returns the short AutoTLS address p2p-forge builds for a
+// public `<ip>/tcp/<port>/tls/sni/*.libp2p.direct/ws` listener. It reuses
+// p2p-forge's exported helpers so the format (base36 peer ID, IPv6 escaping)
+// is the real one.
+func shortForgeAddr(t *testing.T, listener ma.Multiaddr) string {
+	t.Helper()
+	pid, err := peer.Decode(testForgePeerID)
+	require.NoError(t, err)
+	info, err := p2pforge.ExtractForgeAddrInfo(listener.Decapsulate(forgeWSS), pid)
+	require.NoError(t, err)
+	return p2pforge.BuildShortForgeMultiaddr(info, "libp2p.direct")
+}
+
+// stubShortForge mimics the p2p-forge address factory with
+// `AutoTLS.ShortAddrs` enabled. Forge listeners with a public IP become
+// `/dns4|dns6/<ip-label>.<peerid>.libp2p.direct/tcp/<port>/tls/ws`, which has
+// no IP component. Like the real factory (isPublicAddr in p2p-forge), forge
+// listeners with a non-public IP produce nothing. Other addresses pass
+// through unchanged. The real factory needs a live host and certificate.
+func stubShortForge(t *testing.T) p2pbhost.AddrsFactory {
+	t.Helper()
+	return func(in []ma.Multiaddr) []ma.Multiaddr {
+		var out []ma.Multiaddr
+		for _, m := range in {
+			if m.Decapsulate(forgeWSS).Equal(m) {
+				out = append(out, m)
+				continue
+			}
+			if !manet.IsPublicAddr(m) {
+				continue
+			}
+			out = append(out, ma.StringCast(shortForgeAddr(t, m)))
+		}
+		return out
+	}
+}
+
+// TestComposeForgeAddrsFactoryNoAnnounce checks that `Addresses.NoAnnounce`
+// also hides the IP-less AutoTLS short addresses forge derives from a blocked
+// listener IP, while leaving everything else as it was.
+func TestComposeForgeAddrsFactoryNoAnnounce(t *testing.T) {
+	const (
+		blockedV4 = "/ip4/1.2.3.4/tcp/4001/tls/sni/*.libp2p.direct/ws"
+		keptV4    = "/ip4/8.8.8.8/tcp/4001/tls/sni/*.libp2p.direct/ws"
+		blockedV6 = "/ip6/2606:4700::1111/tcp/4001/tls/sni/*.libp2p.direct/ws"
+		cidrV4    = "/ip4/1.2.3.0/ipcidr/24"
+		cidrV6    = "/ip6/2606:4700::/ipcidr/32"
+		private   = "/ip4/192.168.1.5/tcp/4001/tls/sni/*.libp2p.direct/ws"
+	)
+	short := func(t *testing.T, listener string) string {
+		return shortForgeAddr(t, ma.StringCast(listener))
+	}
+
+	cases := []struct {
+		name       string
+		noAnnounce []string
+		in         []string
+		want       func(t *testing.T) []string
+	}{
+		{
+			name:       "public listener inside NoAnnounce CIDR yields no short address",
+			noAnnounce: []string{cidrV4},
+			in:         []string{blockedV4},
+		},
+		{
+			name:       "public listener outside NoAnnounce CIDR keeps its short address",
+			noAnnounce: []string{cidrV4},
+			in:         []string{keptV4},
+			want:       func(t *testing.T) []string { return []string{short(t, keptV4)} },
+		},
+		{
+			name:       "only the blocked listener is dropped",
+			noAnnounce: []string{cidrV4},
+			in:         []string{blockedV4, keptV4},
+			want:       func(t *testing.T) []string { return []string{short(t, keptV4)} },
+		},
+		{
+			name:       "IPv6 listener inside NoAnnounce CIDR yields no short address",
+			noAnnounce: []string{cidrV6},
+			in:         []string{blockedV6},
+		},
+		{
+			name:       "private listener yields no forge address with NoAnnounce",
+			noAnnounce: []string{"/ip4/192.168.0.0/ipcidr/16"},
+			in:         []string{private},
+		},
+		{
+			name: "private listener yields no forge address without NoAnnounce",
+			in:   []string{private},
+		},
+		{
+			name:       "exact-match NoAnnounce entry still hides the plain address",
+			noAnnounce: []string{"/ip4/8.8.8.8/tcp/4001"},
+			in: []string{
+				"/ip4/8.8.8.8/tcp/4001",
+				"/ip4/8.8.4.4/tcp/4001",
+			},
+			want: func(t *testing.T) []string { return []string{"/ip4/8.8.4.4/tcp/4001"} },
+		},
+		{
+			name:       "non-forge dns address is untouched",
+			noAnnounce: []string{cidrV4},
+			in:         []string{"/dns4/example.com/tcp/4001"},
+			want:       func(t *testing.T) []string { return []string{"/dns4/example.com/tcp/4001"} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			announce, err := makeAddrsFactory(nil, nil, tc.noAnnounce)
+			require.NoError(t, err)
+			isNoAnnounced, err := newNoAnnounceMatcher(tc.noAnnounce)
+			require.NoError(t, err)
+
+			factory := composeForgeAddrsFactory(stubShortForge(t), isNoAnnounced, announce)
+			got := factory(mustMultiaddrs(t, tc.in...))
+
+			gotStr := make([]string, 0, len(got))
+			for _, m := range got {
+				gotStr = append(gotStr, m.String())
+			}
+			if tc.want == nil {
+				require.Empty(t, gotStr)
+				return
+			}
+			require.Equal(t, tc.want(t), gotStr)
+		})
 	}
 }
