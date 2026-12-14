@@ -227,3 +227,5 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	lukechampine.com/blake3 v1.5.1 // indirect
 )
+
+replace github.com/ipfs/boxo => github.com/Rinse12/boxo v0.43.1-0.20261214093626-8a8534d1beb8

@@ -278,3 +278,5 @@ exclude (
 	github.com/ipfs/go-ipfs-cmds v2.0.1+incompatible
 	github.com/libp2p/go-libp2p v6.0.23+incompatible
 )
+
+replace github.com/ipfs/boxo => github.com/Rinse12/boxo v0.43.1-0.20261214093626-8a8534d1beb8
