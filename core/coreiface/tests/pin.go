@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ipfs/boxo/path"
 	"github.com/ipfs/go-cid"
@@ -27,6 +28,7 @@ func (tp *TestSuite) TestPin(t *testing.T) {
 	t.Run("TestPinSimple", tp.TestPinSimple)
 	t.Run("TestPinRecursive", tp.TestPinRecursive)
 	t.Run("TestPinLsIndirect", tp.TestPinLsIndirect)
+	t.Run("TestPinLsAllPinRemovedDuringWalk", tp.TestPinLsAllPinRemovedDuringWalk)
 	t.Run("TestPinLsPrecedence", tp.TestPinLsPrecedence)
 	t.Run("TestPinIsPinned", tp.TestPinIsPinned)
 	t.Run("TestPinNames", tp.TestPinNames)
@@ -267,6 +269,66 @@ func (tp *TestSuite) TestPinLsIndirect(t *testing.T) {
 	}
 
 	assertPinTypes(t, ctx, api, []cidContainer{grandparent}, []cidContainer{parent}, []cidContainer{leaf})
+}
+
+// TestPinLsAllPinRemovedDuringWalk checks that listing all pins returns when a
+// recursive pin is removed, and its blocks deleted, after the listing started
+// but before the indirect walk reached that pin. The node is online: there the
+// walk used to ask the network for the deleted blocks and wait forever.
+func (tp *TestSuite) TestPinLsAllPinRemovedDuringWalk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	apis, err := tp.makeAPISwarm(t, ctx, true, true, 1)
+	require.NoError(t, err)
+	api := apis[0]
+
+	const numPins = 2
+	dags := make(map[cid.Cid][3]cidContainer, numPins)
+	for _, leafData := range []string{"foo", "bar"} {
+		leaf, parent, grandparent := getThreeChainedNodes(t, ctx, api, leafData)
+		require.NoError(t, api.Pin().Add(ctx, path.FromCid(grandparent.Cid())))
+		dags[grandparent.Cid()] = [3]cidContainer{leaf, parent, grandparent}
+	}
+
+	pins := make(chan iface.Pin)
+	lsErr := make(chan error, 1)
+	go func() {
+		lsErr <- api.Pin().Ls(ctx, pins, opt.Pin.Ls.All())
+	}()
+
+	// The recursive pins are listed first, in the order their DAGs are walked
+	// afterwards. Reading only those holds the walk at its first indirect
+	// result, before it reaches the second pin. (Over the RPC client the
+	// transport may buffer the rest of the listing, in which case there is
+	// no walk left to disturb and the listing completes anyway.)
+	var roots []cid.Cid
+	for range numPins {
+		select {
+		case p, ok := <-pins:
+			require.True(t, ok, "listing ended before all recursive pins were returned")
+			require.Equal(t, "recursive", p.Type())
+			roots = append(roots, p.Path().RootCid())
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the recursive pins")
+		}
+	}
+
+	kept, removed := dags[roots[0]], dags[roots[1]]
+	require.NoError(t, api.Pin().Rm(ctx, path.FromCid(roots[1])))
+	for _, c := range removed {
+		require.NoError(t, api.Block().Rm(ctx, path.FromCid(c.Cid())))
+	}
+
+	var indirect []cid.Cid
+	for p := range pins {
+		require.Equal(t, "indirect", p.Type())
+		indirect = append(indirect, p.Path().RootCid())
+	}
+	require.NoError(t, <-lsErr, "listing must not fail or wait for blocks of a pin removed during the walk")
+
+	require.Contains(t, indirect, kept[0].Cid())
+	require.Contains(t, indirect, kept[1].Cid())
 }
 
 // TestPinLsPrecedence verifies the precedence of pins (recursive > direct > indirect)
