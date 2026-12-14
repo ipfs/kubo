@@ -118,6 +118,18 @@ func ServeWithReady(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}
 		Handler: handler,
 	}
 
+	// End every request when the node stops. Shutdown below waits for open
+	// requests and does not cancel them, so a long-lived one, such as
+	// "pubsub sub" or "log tail", would otherwise hold it for the whole
+	// shutdownTimeout. The node is already stopped by then, so there is
+	// nothing left for a request to finish. The context carries only the
+	// cancellation, not the node context's values.
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	defer cancelReqs()
+	stopReqs := context.AfterFunc(node.Context(), cancelReqs)
+	defer stopReqs()
+	server.BaseContext = func(net.Listener) context.Context { return reqCtx }
+
 	var serverError error
 	serverClosed := make(chan struct{})
 	go func() {
