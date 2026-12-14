@@ -422,6 +422,10 @@ Valid values are:
     * "indirect": pinned indirectly by an ancestor (like a refcount)
     * "all"
 
+Listing without arguments only inspects blocks in local storage: indirect
+pins are found by walking the locally stored DAGs of the recursive pins,
+and nothing is fetched from the network.
+
 By default, pin names are not included (returned as empty).
 Pass '--names' flag to return pin names (set with '--name' from 'pin add').
 

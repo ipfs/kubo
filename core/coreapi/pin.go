@@ -11,6 +11,7 @@ import (
 	"github.com/ipfs/boxo/path"
 	pin "github.com/ipfs/boxo/pinning/pinner"
 	"github.com/ipfs/go-cid"
+	ipld "github.com/ipfs/go-ipld-format"
 	coreiface "github.com/ipfs/kubo/core/coreiface"
 	caopts "github.com/ipfs/kubo/core/coreiface/options"
 	"go.opentelemetry.io/otel/attribute"
@@ -336,13 +337,26 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 		if len(rkeys) == 0 {
 			return nil
 		}
+		// Walk the local blockstore only. Listing pins reports what this
+		// node holds and must never fetch: rkeys is a snapshot and no pin
+		// or GC lock is held here, so a pin can be removed and its blocks
+		// deleted before the walk reaches it. Going through the exchange
+		// would then wait on the network for a block nobody has.
+		bs := api.blockstore
+		getLinks := merkledag.GetLinksWithDAG(merkledag.NewDAGService(bserv.New(bs, offline.Exchange(bs))))
+
 		var addErr error
 		walkingSet := cid.NewSet()
 		for _, k := range rkeys {
+			// Nodes reached from this root. They only count as walked,
+			// for the roots that follow, once this walk has completed: a
+			// walk that fails leaves nodes visited whose descendants were
+			// never read.
+			rootSet := cid.NewSet()
 			err = merkledag.Walk(
-				ctx, merkledag.GetLinksWithDAG(api.dag), k,
+				ctx, getLinks, k,
 				func(c cid.Cid) bool {
-					if !walkingSet.Visit(c) {
+					if walkingSet.Has(c) || !rootSet.Visit(c) {
 						return false
 					}
 					if emittedSet.Has(c) {
@@ -354,10 +368,30 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 				merkledag.SkipRoot(), merkledag.Concurrent(),
 			)
 			if err != nil {
-				return err
+				if !ipld.IsNotFound(err) {
+					return err
+				}
+				// A block is missing. If the root was unpinned after the
+				// snapshot, its blocks are free to be removed and it no
+				// longer belongs in the listing: skip it. If it is still
+				// pinned, the repo is missing pinned data: report it.
+				_, pinned, pinErr := api.pinning.IsPinnedWithType(ctx, k, pin.Recursive)
+				if pinErr != nil {
+					return pinErr
+				}
+				if pinned {
+					return fmt.Errorf("listing indirect pins of %s: %w", k, err)
+				}
+				continue
 			}
 			if addErr != nil {
 				return addErr
+			}
+			if err = rootSet.ForEach(func(c cid.Cid) error {
+				walkingSet.Add(c)
+				return nil
+			}); err != nil {
+				return err
 			}
 		}
 	}
