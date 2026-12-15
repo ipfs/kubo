@@ -113,8 +113,10 @@ type IpfsNode struct {
 	IpnsRepub                 *ipnsrp.Republisher      `optional:"true"`
 	ResourceManager           network.ResourceManager  `optional:"true"`
 
-	PubSub   *pubsub.PubSub             `optional:"true"`
-	PSRouter *psrouter.PubsubValueStore `optional:"true"`
+	PubSub *pubsub.PubSub `optional:"true"`
+	// PubSubSeqnoStore is the store of the pubsub seqno validator, nil when pubsub is off.
+	PubSubSeqnoStore *libp2p.SeqnoStore         `optional:"true"`
+	PSRouter         *psrouter.PubsubValueStore `optional:"true"`
 
 	Routing   irouting.ProvideManyRouter `optional:"true"` // the routing system. recommend ipfs-dht
 	Provider  node.DHTProvider           // the value provider system

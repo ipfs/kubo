@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/ipfs/go-datastore"
-	"github.com/ipfs/go-datastore/query"
 	cmds "github.com/ipfs/go-ipfs-cmds"
 	cmdenv "github.com/ipfs/kubo/core/commands/cmdenv"
 	options "github.com/ipfs/kubo/core/coreiface/options"
@@ -421,64 +419,25 @@ fully cleared by restarting the daemon.
 			return err
 		}
 
-		ds := n.Repo.Datastore()
-		ctx := req.Context
+		// A running pubsub holds seqnos that are not written to the datastore
+		// yet, so the reset goes through its store. Without pubsub there is
+		// only the datastore.
+		store := n.PubSubSeqnoStore
+		if store == nil {
+			store = libp2p.NewSeqnoStore(n.Repo.Datastore())
+		}
 
-		peerOpt, _ := req.Options[peerOptionName].(string)
-
-		var deleted int64
-		if peerOpt != "" {
-			// Reset specific peer
-			pid, err := peer.Decode(peerOpt)
+		var pid peer.ID
+		if peerOpt, _ := req.Options[peerOptionName].(string); peerOpt != "" {
+			pid, err = peer.Decode(peerOpt)
 			if err != nil {
 				return fmt.Errorf("invalid peer ID: %w", err)
 			}
-			key := datastore.NewKey(libp2p.SeqnoStorePrefix + pid.String())
-			exists, err := ds.Has(ctx, key)
-			if err != nil {
-				return fmt.Errorf("failed to check seqno state: %w", err)
-			}
-			if exists {
-				if err := ds.Delete(ctx, key); err != nil {
-					return fmt.Errorf("failed to delete seqno state: %w", err)
-				}
-				deleted = 1
-			}
-		} else {
-			// Reset all peers using batched delete for efficiency
-			q := query.Query{
-				Prefix:   libp2p.SeqnoStorePrefix,
-				KeysOnly: true,
-			}
-			results, err := ds.Query(ctx, q)
-			if err != nil {
-				return fmt.Errorf("failed to query seqno state: %w", err)
-			}
-			defer results.Close()
-
-			batch, err := ds.Batch(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to create batch: %w", err)
-			}
-
-			for result := range results.Next() {
-				if result.Error != nil {
-					return fmt.Errorf("query error: %w", result.Error)
-				}
-				if err := batch.Delete(ctx, datastore.NewKey(result.Key)); err != nil {
-					return fmt.Errorf("failed to batch delete key %s: %w", result.Key, err)
-				}
-				deleted++
-			}
-
-			if err := batch.Commit(ctx); err != nil {
-				return fmt.Errorf("failed to commit batch delete: %w", err)
-			}
 		}
 
-		// Sync to ensure deletions are persisted
-		if err := ds.Sync(ctx, datastore.NewKey(libp2p.SeqnoStorePrefix)); err != nil {
-			return fmt.Errorf("failed to sync datastore: %w", err)
+		deleted, err := store.Reset(req.Context, pid)
+		if err != nil {
+			return err
 		}
 
 		return cmds.EmitOnce(res, &pubsubResetResult{Deleted: deleted})
