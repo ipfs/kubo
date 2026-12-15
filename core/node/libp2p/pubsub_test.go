@@ -17,7 +17,7 @@ import (
 func TestSeqnoStore(t *testing.T) {
 	ctx := t.Context()
 	ds := syncds.MutexWrap(datastore.NewMapDatastore())
-	store := &seqnoStore{ds: ds}
+	store := NewSeqnoStore(ds)
 
 	peerA, err := peer.Decode("12D3KooWGC6TvWhfapngX6wvJHMYvKpDMXPb3ZnCZ6dMoaMtimQ5")
 	require.NoError(t, err)
@@ -103,6 +103,7 @@ func TestSeqnoStore(t *testing.T) {
 
 		err := store.Put(ctx, peerA, data)
 		require.NoError(t, err)
+		require.NoError(t, store.flush(ctx))
 
 		// Verify we can read directly from datastore with expected key
 		expectedKey := datastore.NewKey("/pubsub/seqno/" + peerA.String())
@@ -120,11 +121,64 @@ func TestSeqnoStore(t *testing.T) {
 
 		err := store.Put(ctx, peerB, data)
 		require.NoError(t, err)
+		require.NoError(t, store.Close(ctx))
 
 		// Create new store instance with same datastore
-		store2 := &seqnoStore{ds: ds}
+		store2 := NewSeqnoStore(ds)
 		val, err := store2.Get(ctx, peerB)
 		require.NoError(t, err)
 		require.Equal(t, seqno, binary.BigEndian.Uint64(val))
+	})
+
+	// Put returns before the value is in the datastore, so that the validator
+	// never waits for the disk. Get must find the value anyway.
+	t.Run("returns a value that is not written yet", func(t *testing.T) {
+		ds := syncds.MutexWrap(datastore.NewMapDatastore())
+		store := NewSeqnoStore(ds)
+		data := binary.BigEndian.AppendUint64(nil, 7)
+		require.NoError(t, store.Put(ctx, peerA, data))
+
+		_, err := ds.Get(ctx, datastore.NewKey("/pubsub/seqno/"+peerA.String()))
+		require.ErrorIs(t, err, datastore.ErrNotFound, "Put waited for the datastore")
+		val, err := store.Get(ctx, peerA)
+		require.NoError(t, err)
+		require.Equal(t, data, val)
+
+		require.NoError(t, store.Close(ctx))
+		val, err = ds.Get(ctx, datastore.NewKey("/pubsub/seqno/"+peerA.String()))
+		require.NoError(t, err)
+		require.Equal(t, data, val)
+	})
+
+	// `ipfs pubsub reset` must also forget the values that are not written
+	// yet, and they must not be written after it.
+	t.Run("reset deletes written and unwritten values", func(t *testing.T) {
+		ds := syncds.MutexWrap(datastore.NewMapDatastore())
+		store := NewSeqnoStore(ds)
+		data := binary.BigEndian.AppendUint64(nil, 7)
+		require.NoError(t, store.Put(ctx, peerA, data))
+		require.NoError(t, store.flush(ctx))
+		require.NoError(t, store.Put(ctx, peerB, data))
+
+		deleted, err := store.Reset(ctx, peerB)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, deleted)
+		val, err := store.Get(ctx, peerB)
+		require.NoError(t, err)
+		require.Nil(t, val)
+		val, err = store.Get(ctx, peerA)
+		require.NoError(t, err)
+		require.Equal(t, data, val)
+
+		require.NoError(t, store.Put(ctx, peerB, data))
+		deleted, err = store.Reset(ctx, "")
+		require.NoError(t, err)
+		require.EqualValues(t, 2, deleted)
+		require.NoError(t, store.Close(ctx))
+		for _, p := range []peer.ID{peerA, peerB} {
+			val, err := store.Get(ctx, p)
+			require.NoError(t, err)
+			require.Nil(t, val)
+		}
 	})
 }
