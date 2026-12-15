@@ -23,7 +23,9 @@ Kubo's Gateway implementation follows [IPFS Gateway Specifications](https://spec
 - [Configuration](#configuration)
 - [Running in Production](#running-in-production)
 - [Directories](#directories)
+- [DAG-CBOR and DAG-JSON previews](#dag-cbor-and-dag-json-previews)
 - [Static Websites](#static-websites)
+  - [Redirects and rewrites](#redirects-and-rewrites)
 - [Filenames](#filenames)
 - [Downloads](#downloads)
 - [Response Format](#response-format)
@@ -322,24 +324,51 @@ When deploying Kubo's gateway in production, be aware of these important conside
 
 ## Directories
 
-For convenience, the gateway (mostly) acts like a normal web-server when serving
-a directory:
+If the URL of a UnixFS directory lacks a trailing `/`, the gateway adds it
+with an HTTP 301 redirect. This lets relative links resolve inside the
+directory. The gateway skips this redirect for
+[`?go-get=1`](https://github.com/ipfs/kubo/pull/3963).
 
-1. If the path does not end in a `/`, append a `/` and redirect. This applies to
-   any directory request and helps avoid serving duplicate content from
-   different paths.<sup>&dagger;</sup>
-2. If the directory contains an `index.html` file, serve it.
-3. Otherwise, dynamically build and serve a listing of the directory contents.
+The gateway serves the directory's `index.html` if present. Otherwise, it
+generates an HTML listing with links to the files and subdirectories.
+For example, visiting `/ipfs/<cid>/photos/` lists the contents of `photos`
+unless it contains its own `index.html`.
 
-<sub><sup>&dagger;</sup>This redirect is skipped if the query string contains a
-`go-get=1` parameter. See [PR#3963](https://github.com/ipfs/kubo/pull/3963)
-for details</sub>
+## DAG-CBOR and DAG-JSON previews
+
+For a DAG-CBOR or DAG-JSON node, a browser that sends `Accept: text/html`
+gets an HTML preview of the node and its links by default. The gateway
+redirects to a URL with a trailing `/` for the preview.
+
+To fetch the encoded data, use `?download=true` or request a specific
+[response format](#response-format). For example, use
+`/ipfs/<dag-cbor-cid>?format=dag-cbor` to retrieve the DAG-CBOR bytes.
 
 ## Static Websites
 
 You can use an IPFS gateway to serve static websites at a custom domain using
 [DNSLink](https://docs.ipfs.tech/concepts/glossary/#dnslink). See [Example: IPFS
 Gateway](https://dnslink.dev/#example-ipfs-gateway) for instructions.
+
+### Redirects and rewrites
+
+On a [subdomain gateway](#subdomain-gateway) or a [DNSLink website](#dnslink-gateway),
+the gateway checks the site's root `_redirects` file when a requested path
+is missing. Existing files and directories take precedence, including
+directories without an `index.html`. Path gateways ignore `_redirects` because
+different sites share the same origin.
+
+A site with a `docs/index.html` file can use these two rules in `_redirects`.
+
+```text
+/old /docs/ 301
+/fallback /docs/index.html 200
+```
+
+The first rule redirects the browser to `/docs/`. The second serves
+`/docs/index.html` while keeping `/fallback` in the address bar.
+See [Redirects and custom 404s](https://docs.ipfs.tech/how-to/websites-on-ipfs/redirects-and-custom-404s/)
+for more examples.
 
 ## Filenames
 
