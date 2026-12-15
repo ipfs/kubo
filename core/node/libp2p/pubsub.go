@@ -58,11 +58,19 @@ func newSeqnoValidator(store *SeqnoStore) pubsub.ValidatorEx {
 }
 
 // PubsubSeqnoStore provides the store of the pubsub seqno validator. It writes
-// to the repo datastore in the background until the node stops.
+// to the repo datastore in the background from when the node starts until it
+// stops. The writer starts in OnStart and not here, because fx calls OnStop
+// only for a node that started: a writer started here would never be stopped
+// when the construction of the node fails later.
 func PubsubSeqnoStore(lc fx.Lifecycle, r repo.Repo) *SeqnoStore {
 	s := NewSeqnoStore(r.Datastore())
-	s.start()
-	lc.Append(fx.Hook{OnStop: s.Close})
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			s.start()
+			return nil
+		},
+		OnStop: s.Close,
+	})
 	return s
 }
 
@@ -82,8 +90,9 @@ const SeqnoStorePrefix = "/pubsub/seqno/"
 // https://github.com/ipfs/kubo/issues/11516
 //
 // Put keeps the value in memory, where Get finds it, and a single goroutine
-// writes the values to the datastore, all that are waiting in one batch. A
-// crash loses the values not written yet. The peers concerned are then
+// writes the values to the datastore, all that are waiting in one batch. The
+// values of a failed write stay in memory and are written again with the next
+// batch. A crash loses the values not written yet. The peers concerned are then
 // protected only from the seqno that was written, so messages that were seen
 // just before the crash can be accepted once more.
 type SeqnoStore struct {
@@ -212,9 +221,17 @@ func (s *SeqnoStore) flushLocked(ctx context.Context) error {
 
 	err := s.write(ctx, vals)
 
-	// Get reads the datastore from here on. If the write failed it finds an
-	// older seqno than the validator accepted, as it does after a crash.
 	s.mu.Lock()
+	if err != nil {
+		// Keep the values, so that Get still returns what the validator
+		// accepted and the next flush writes them again. Dropping them would
+		// make the validator accept replays of these peers' messages.
+		for p, val := range vals {
+			if _, newer := s.pending[p]; !newer {
+				s.pending[p] = val
+			}
+		}
+	}
 	s.writing = nil
 	s.mu.Unlock()
 	return err
@@ -261,7 +278,8 @@ func (s *SeqnoStore) write(ctx context.Context, vals map[peer.ID][]byte) error {
 // these peers again. This is what `ipfs pubsub reset` does.
 //
 // Values that wait to be written are written first, so that they are deleted
-// and counted as well, and are not written after the reset.
+// and counted as well. Values stored while the reset runs are dropped, so
+// that none is left in memory or written after the reset.
 func (s *SeqnoStore) Reset(ctx context.Context, p peer.ID) (int64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -312,5 +330,15 @@ func (s *SeqnoStore) Reset(ctx context.Context, p peer.ID) (int64, error) {
 	if err := s.ds.Sync(ctx, datastore.NewKey(SeqnoStorePrefix)); err != nil {
 		return 0, fmt.Errorf("failed to sync datastore: %w", err)
 	}
+
+	// Put does not wait for a reset, so a message validated since the flush
+	// above has stored its seqno again. Forget it, or the peer is not reset.
+	s.mu.Lock()
+	if p != "" {
+		delete(s.pending, p)
+	} else {
+		clear(s.pending)
+	}
+	s.mu.Unlock()
 	return deleted, nil
 }
