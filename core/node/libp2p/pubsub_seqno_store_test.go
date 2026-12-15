@@ -223,3 +223,25 @@ func TestPubsubSeqnoStoreStartsWithTheNode(t *testing.T) {
 		require.False(t, writerRunning(store))
 	})
 }
+
+// TestSeqnoStorePutAfterClose checks that a seqno stored after Close is
+// written. A node that stops does not wait for running validations, so one
+// can store its seqno after the last flush, and nothing would write it.
+func TestSeqnoStorePutAfterClose(t *testing.T) {
+	ctx := t.Context()
+	ds := syncds.MutexWrap(datastore.NewMapDatastore())
+	store := NewSeqnoStore(ds)
+	store.start()
+	p := seqnoTestPeer(t)
+	require.NoError(t, store.Close(ctx))
+
+	// the context of a validation is canceled by then
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	seqno := binary.BigEndian.AppendUint64(nil, 100)
+	require.NoError(t, store.Put(canceled, p, seqno))
+
+	val, err := ds.Get(ctx, seqnoKey(p))
+	require.NoError(t, err)
+	require.Equal(t, seqno, val)
+}

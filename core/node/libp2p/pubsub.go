@@ -105,6 +105,8 @@ type SeqnoStore struct {
 	pending map[peer.ID][]byte
 	// writing holds the values that are being written now.
 	writing map[peer.ID][]byte
+	// closed is set by Close. From then on Put writes to the datastore itself.
+	closed bool
 
 	// writeMu is held while values are written to or deleted from the datastore.
 	writeMu sync.Mutex
@@ -157,10 +159,20 @@ func (s *SeqnoStore) Get(ctx context.Context, p peer.ID) ([]byte, error) {
 
 // Put stores the seqno for a peer. It returns before the value is written to
 // the datastore.
-func (s *SeqnoStore) Put(_ context.Context, p peer.ID, val []byte) error {
+//
+// After Close there is no writer and no later flush, so Put writes the value
+// itself. A node that stops does not wait for the validations that are
+// running, and one of them can get here after Close. Nothing waits for the
+// validator's lock by then, because pubsub stops before the store.
+func (s *SeqnoStore) Put(ctx context.Context, p peer.ID, val []byte) error {
 	s.mu.Lock()
 	s.pending[p] = val
+	closed := s.closed
 	s.mu.Unlock()
+	if closed {
+		// the context of a validation is canceled when pubsub stops
+		return s.flush(context.WithoutCancel(ctx))
+	}
 
 	select {
 	case s.wake <- struct{}{}:
@@ -188,6 +200,7 @@ func (s *SeqnoStore) start() {
 }
 
 // Close stops the background writer and writes the values that are waiting.
+// A Put after Close writes its value before it returns.
 func (s *SeqnoStore) Close(ctx context.Context) error {
 	s.stopOnce.Do(func() { close(s.stop) })
 	if s.done != nil {
@@ -197,6 +210,11 @@ func (s *SeqnoStore) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+	// Set closed before the last flush: a Put that did not see it has stored
+	// its value before this point, and the flush writes it.
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	return s.flush(ctx)
 }
 
