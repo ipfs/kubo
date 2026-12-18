@@ -917,7 +917,7 @@ func serveHTTPApi(req *cmds.Request, cctx *oldcmds.Context) (<-chan error, error
 			readyChannels[i] = make(chan struct{})
 			ready := readyChannels[i]
 			wg.Go(func() {
-				errc <- corehttp.ServeWithReady(node, manet.NetListener(lis), ready, opts...)
+				errc <- corehttp.ServeH2CWithReady(node, manet.NetListener(lis), ready, opts...)
 			})
 		}
 
