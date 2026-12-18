@@ -112,6 +112,34 @@ func ServeH2CWithReady(node *core.IpfsNode, lis net.Listener, ready chan<- struc
 	return serve(node, lis, ready, protocols, options...)
 }
 
+const (
+	// h2MaxStreams is how many requests one HTTP/2 connection carries at once.
+	// It is what net/http allows by default.
+	h2MaxStreams = 250
+	// h2StreamWindow is how much of a request body a client may send before
+	// the handler reads it. It is what net/http allows by default.
+	h2StreamWindow = 1 << 20
+)
+
+// http2Config gives every request on an HTTP/2 connection a receive window of
+// its own, as it has over HTTP/1.1, where it has a connection of its own.
+//
+// All requests on a connection also share one window, 1 MiB by default, and
+// bytes count against it until a handler reads them. One request whose handler
+// is not reading can then stop the uploads of all the others. That deadlocks
+// when it is waiting for one of them: an "add" waiting for the pin lock behind
+// a "repo gc", which waits for an "add" still reading its body. The shared
+// window is therefore as large as the windows of all requests together, and is
+// never what runs out. It is a limit, not an allocation: memory is used only
+// for bytes that arrived and were not read yet.
+func http2Config() *http.HTTP2Config {
+	return &http.HTTP2Config{
+		MaxConcurrentStreams:          h2MaxStreams,
+		MaxReceiveBufferPerStream:     h2StreamWindow,
+		MaxReceiveBufferPerConnection: h2MaxStreams * h2StreamWindow,
+	}
+}
+
 // serve runs the server. A nil protocols leaves net/http's default.
 func serve(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}, protocols *http.Protocols, options ...ServeOption) error {
 	// make sure we close this no matter what.
@@ -136,6 +164,7 @@ func serve(node *core.IpfsNode, lis net.Listener, ready chan<- struct{}, protoco
 	server := &http.Server{
 		Handler:   handler,
 		Protocols: protocols,
+		HTTP2:     http2Config(),
 	}
 
 	var serverError error
