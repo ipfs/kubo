@@ -248,8 +248,9 @@ func (c *Config) expandConfigField(expandedCfg map[string]any, fieldPath string)
 	if section, exists := expandedCfg[sectionName]; exists {
 		if sectionMap, ok := section.(map[string]any); ok {
 			if _, exists := sectionMap[fieldName]; exists {
-				sectionMap[fieldName] = expandFunc(c)
-				expandedCfg[sectionName] = sectionMap
+				clonedSection := maps.Clone(sectionMap)
+				clonedSection[fieldName] = expandFunc(c)
+				expandedCfg[sectionName] = clonedSection
 			}
 		}
 	}
