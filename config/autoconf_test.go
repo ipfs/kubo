@@ -90,3 +90,40 @@ func TestInitWithAutoValues(t *testing.T) {
 	assert.True(t, cfg.AutoConf.Enabled.WithDefault(DefaultAutoConfEnabled))
 	assert.Equal(t, DefaultAutoConfURL, cfg.AutoConf.URL.WithDefault(DefaultAutoConfURL))
 }
+
+func TestExpandAutoConfValuesDoesNotMutateInput(t *testing.T) {
+	cfg := &Config{
+		AutoConf: AutoConf{Enabled: False},
+		DNS: DNS{
+			Resolvers: map[string]string{".": AutoPlaceholder},
+		},
+		Routing: Routing{
+			DelegatedRouters: []string{AutoPlaceholder},
+		},
+		Ipns: Ipns{
+			DelegatedPublishers: []string{AutoPlaceholder},
+		},
+	}
+
+	orig := map[string]any{
+		"Bootstrap": []any{AutoPlaceholder},
+		"DNS": map[string]any{
+			"Resolvers": map[string]any{".": AutoPlaceholder},
+		},
+		"Routing": map[string]any{
+			"DelegatedRouters": []any{AutoPlaceholder},
+		},
+		"Ipns": map[string]any{
+			"DelegatedPublishers": []any{AutoPlaceholder},
+		},
+	}
+
+	expanded, err := cfg.ExpandAutoConfValues(orig)
+	require.NoError(t, err)
+	require.NotNil(t, expanded)
+
+	assert.Equal(t, []any{AutoPlaceholder}, orig["Bootstrap"])
+	assert.Equal(t, map[string]any{".": AutoPlaceholder}, orig["DNS"].(map[string]any)["Resolvers"])
+	assert.Equal(t, []any{AutoPlaceholder}, orig["Routing"].(map[string]any)["DelegatedRouters"])
+	assert.Equal(t, []any{AutoPlaceholder}, orig["Ipns"].(map[string]any)["DelegatedPublishers"])
+}
