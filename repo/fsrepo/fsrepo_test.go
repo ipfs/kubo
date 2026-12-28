@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	datastore "github.com/ipfs/go-datastore"
@@ -105,4 +106,29 @@ func TestOpenMoreThanOnceInSameProcess(t *testing.T) {
 
 	require.NoError(t, r1.Close())
 	require.NoError(t, r2.Close())
+}
+
+func TestSetConfigKeyFailedWriteKeepsConfig(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir()
+	require.NoError(t, Init(path, &config.Config{
+		Identity:  config.Identity{PrivKey: "key"},
+		Datastore: config.Datastore{Spec: map[string]any{"type": "mem"}},
+	}))
+
+	// A name this long leaves no room for the suffix of the temporary file, so
+	// the config can be read but not written.
+	userConfig := filepath.Join(path, strings.Repeat("c", 250))
+	data, err := os.ReadFile(filepath.Join(path, "config"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(userConfig, data, 0o600))
+	r, err := OpenWithUserConfig(path, userConfig)
+	require.NoError(t, err)
+	defer r.Close()
+
+	require.Error(t, r.SetConfigKey("Gateway.RootRedirect", "/new"))
+
+	cfg, err := r.Config()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Gateway.RootRedirect)
 }

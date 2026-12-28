@@ -33,7 +33,9 @@ func ReadConfigFile(filename string, cfg any) error {
 	return nil
 }
 
-// WriteConfigFile writes the config from `cfg` into `filename`.
+// WriteConfigFile writes the config from `cfg` into `filename`. The file is
+// replaced only once the new config is fully written: on error the previous
+// file is left as it was.
 func WriteConfigFile(filename string, cfg any) error {
 	err := os.MkdirAll(filepath.Dir(filename), 0o755)
 	if err != nil {
@@ -44,9 +46,22 @@ func WriteConfigFile(filename string, cfg any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
-	return encode(f, cfg)
+	if err := encode(f, cfg); err != nil {
+		// Close would move the partial file over the existing config, which
+		// holds the node's private key.
+		return errors.Join(err, f.Abort())
+	}
+	// Flush before the rename, so a crash cannot leave an empty config.
+	if err := f.Sync(); err != nil {
+		return errors.Join(err, f.Abort())
+	}
+	if err := f.Close(); err != nil {
+		// A failed rename leaves the temporary file behind.
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return nil
 }
 
 // encode configuration with JSON.

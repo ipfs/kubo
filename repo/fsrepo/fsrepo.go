@@ -738,12 +738,12 @@ func (r *FSRepo) SetConfigKey(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	r.config = conf
 
 	if err := serialize.WriteConfigFile(r.configFilePath, mapconf); err != nil {
 		return err
 	}
 
+	r.config = conf
 	return nil
 }
 
