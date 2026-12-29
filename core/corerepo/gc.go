@@ -124,6 +124,15 @@ loop:
 				cb(res.KeyRemoved)
 			}
 		case <-ctx.Done():
+			// a GC that gave up waiting for the lock says so itself
+			select {
+			case res, ok := <-gcOut:
+				if ok && res.Error != nil {
+					errors = append(errors, res.Error)
+					break loop
+				}
+			default:
+			}
 			errors = append(errors, ctx.Err())
 			break loop
 		}
