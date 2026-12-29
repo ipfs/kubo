@@ -10,6 +10,7 @@ import (
 	pin "github.com/ipfs/boxo/pinning/pinner"
 	cid "github.com/ipfs/go-cid"
 	format "github.com/ipfs/go-ipld-format"
+	"github.com/ipfs/kubo/gc/gclock"
 )
 
 // RemovedBlock is used to represent the result of removing a block.
@@ -34,14 +35,22 @@ type RmBlocksOpts struct {
 // It returns a channel where objects of type RemovedBlock are placed, when
 // not using the Quiet option. Block removal is asynchronous and will
 // skip any pinned blocks.
+//
+// RmBlocks returns once it has the GC lock. If ctx ends before that, it
+// returns the error of [gclock.Lock] and removes nothing. Whether ctx can end
+// that wait depends on the locker of blocks, see [gclock.Lock].
 func RmBlocks(ctx context.Context, blocks bs.GCBlockstore, pins pin.Pinner, cids []cid.Cid, opts RmBlocksOpts) (<-chan any, error) {
+	// waiting for the lock does not hold up writes, and ends with ctx
+	unlocker, err := gclock.Lock(ctx, blocks)
+	if err != nil {
+		return nil, err
+	}
+
 	// make the channel large enough to hold any result to avoid
 	// blocking while holding the GCLock
 	out := make(chan any, len(cids))
 	go func() {
 		defer close(out)
-
-		unlocker := blocks.GCLock(ctx)
 		defer unlocker.Unlock(ctx)
 
 		stillOkay := FilterPinned(ctx, pins, out, cids)

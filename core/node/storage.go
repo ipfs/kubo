@@ -17,6 +17,7 @@ import (
 	"github.com/ipfs/boxo/filestore"
 	"github.com/ipfs/boxo/provider"
 	"github.com/ipfs/kubo/core/node/helpers"
+	"github.com/ipfs/kubo/gc/gclock"
 	"github.com/ipfs/kubo/repo"
 	"github.com/ipfs/kubo/thirdparty/verifbs"
 )
@@ -78,7 +79,7 @@ func BaseBlockstoreCtor(
 
 // GcBlockstoreCtor wraps the base blockstore with GC and Filestore layers
 func GcBlockstoreCtor(bb BaseBlocks) (gclocker blockstore.GCLocker, gcbs blockstore.GCBlockstore, bs blockstore.Blockstore) {
-	gclocker = blockstore.NewGCLocker()
+	gclocker = gclock.New()
 	gcbs = blockstore.NewGCBlockstore(bb, gclocker)
 
 	bs = gcbs
@@ -90,7 +91,7 @@ func FilestoreBlockstoreCtor(
 	providingStrategy string,
 ) func(repo repo.Repo, bb BaseBlocks, prov DHTProvider) (gclocker blockstore.GCLocker, gcbs blockstore.GCBlockstore, bs blockstore.Blockstore, fstore *filestore.Filestore) {
 	return func(repo repo.Repo, bb BaseBlocks, prov DHTProvider) (gclocker blockstore.GCLocker, gcbs blockstore.GCBlockstore, bs blockstore.Blockstore, fstore *filestore.Filestore) {
-		gclocker = blockstore.NewGCLocker()
+		gclocker = gclock.New()
 
 		var fstoreProv provider.MultihashProvider
 		strategyFlag := config.MustParseProvideStrategy(providingStrategy)

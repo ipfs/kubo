@@ -17,6 +17,7 @@ import (
 	dstore "github.com/ipfs/go-datastore"
 	ipld "github.com/ipfs/go-ipld-format"
 	logging "github.com/ipfs/go-log/v2"
+	"github.com/ipfs/kubo/gc/gclock"
 )
 
 var log = logging.Logger("gc")
@@ -57,10 +58,22 @@ func toRawCids(set *cid.Set) (*cid.Set, error) {
 // PinLock holder (e.g. an in-flight MFS write) can add to before the sweep.
 // It may be nil, meaning there are no best-effort roots and only pinned
 // blocks (and their descendants) are kept.
+//
+// GC returns once it has the GC lock. If ctx ends before that, the only
+// result is the error of [gclock.Lock]. Whether ctx can end that wait depends
+// on the locker of bs, see [gclock.Lock].
 func GC(ctx context.Context, bs bstore.GCBlockstore, dstor dstore.Datastore, pn pin.Pinner, bestEffortRoots func(context.Context) ([]cid.Cid, error)) <-chan Result {
-	ctx, cancel := context.WithCancel(ctx)
+	// A GC that waits for the lock does not hold up writes, and stops
+	// waiting when ctx ends.
+	unlocker, err := gclock.Lock(ctx, bs)
+	if err != nil {
+		output := make(chan Result, 1)
+		output <- Result{Error: err}
+		close(output)
+		return output
+	}
 
-	unlocker := bs.GCLock(ctx)
+	ctx, cancel := context.WithCancel(ctx)
 
 	bsrv := bserv.New(bs, offline.Exchange(bs))
 	ds := dag.NewDAGService(bsrv)
