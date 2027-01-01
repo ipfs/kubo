@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -304,6 +305,9 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	}
 	switch value := v.(type) {
 	case float64:
+		if value != math.Trunc(value) || value < math.MinInt64 || value > math.MaxInt64 {
+			return fmt.Errorf("unable to parse duration, numeric value %v is not a whole number of nanoseconds in int64 range", value)
+		}
 		d.Duration = time.Duration(value)
 		return nil
 	case string:

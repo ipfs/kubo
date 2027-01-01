@@ -10,6 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDurationNumericJSON(t *testing.T) {
+	var d Duration
+	require.NoError(t, json.Unmarshal([]byte("1000000000"), &d))
+	require.Equal(t, time.Second, d.Duration)
+	require.Error(t, json.Unmarshal([]byte("1.9"), &d))
+	require.Error(t, json.Unmarshal([]byte("1e30"), &d))
+}
+
 func TestOptionalDuration(t *testing.T) {
 	makeDurationPointer := func(d time.Duration) *time.Duration { return &d }
 
