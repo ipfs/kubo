@@ -492,7 +492,18 @@ func (p *OptionalBytes) UnmarshalJSON(input []byte) error {
 		}
 		switch v := value.(type) {
 		case float64:
+			// Validate numeric values like the string form below:
+			// WithDefault panics on a stored value that ParseBytes
+			// rejects, so an invalid number must fail here, at load
+			// time, instead. Reject negatives, fractions, and values
+			// too large to represent exactly as a uint64 byte count.
+			if v < 0 || v >= 18446744073709551616.0 || v != float64(uint64(v)) {
+				return fmt.Errorf("unable to parse byte size %v: expected a non-negative integer or a size string (e.g., \"5GiB\")", v)
+			}
 			str := fmt.Sprintf("%.0f", v)
+			if _, err := humanize.ParseBytes(str); err != nil {
+				return err
+			}
 			p.value = &str
 		case string:
 			_, err := humanize.ParseBytes(v)
