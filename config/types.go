@@ -38,6 +38,11 @@ func (o Strings) MarshalJSON() ([]byte, error) {
 	case 0:
 		return json.Marshal(nil)
 	case 1:
+		if o[0] == "" {
+			// A bare "" unmarshals to an empty Strings, so keep the
+			// single empty element in array form to round-trip.
+			return json.Marshal([]string(o))
+		}
 		return json.Marshal(o[0])
 	default:
 		return json.Marshal([]string(o))
