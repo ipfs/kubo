@@ -612,6 +612,8 @@ func TestOptionalBytes(t *testing.T) {
 	t.Run("invalid values", func(t *testing.T) {
 		invalidInputs := []string{
 			"\"5XiB\"", "\"invalid\"", "\"\"", "[]", "{}",
+			// Numeric forms are validated like strings:
+			"-5", "1.5", "1e30",
 		}
 
 		for _, invalid := range invalidInputs {
