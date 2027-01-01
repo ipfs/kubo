@@ -102,6 +102,9 @@ func (r *RouterParser) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	raw := out.Parameters.(*json.RawMessage)
+	if len(*raw) == 0 || string(*raw) == "null" {
+		return fmt.Errorf("router %q: Parameters is required", out.Type)
+	}
 
 	var p any
 	switch out.Type {
