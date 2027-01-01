@@ -342,7 +342,11 @@ func TestIsValidChunker(t *testing.T) {
 		{"size-262144", true},
 		{"size-1", true},
 		{"size-0", false}, // 0 is not valid - must be positive
-		{"size-9999999", true},
+		{"size-2096896", true},
+		{"size-2096897", false}, // above the documented 2MiB-256 maximum
+		{"size-9999999", false},
+		{"rabin-0-0-0", false}, // sizes must be positive, like size-0
+		{"rabin-1-2-2096897", false},
 		{"rabin-128-256-512", true},
 		{"rabin-16-32-64", true},
 		{"rabin-1-2-3", true},

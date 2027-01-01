@@ -200,6 +200,11 @@ func isPowerOfTwo(n int64) bool {
 	return n > 0 && (n&(n-1)) == 0
 }
 
+// maxChunkerSize is the maximum accepted value for 'size-N' and the rabin
+// 'max' parameter: 2MiB minus 256 bytes of protobuf/UnixFS framing overhead,
+// so serialized blocks stay within the 2MiB bitswap block size limit.
+const maxChunkerSize = 2096896
+
 // isValidChunker validates chunker format
 func isValidChunker(chunker string) bool {
 	if chunker == "buzhash" {
@@ -217,7 +222,7 @@ func isValidChunker(chunker string) bool {
 		}
 		size, err := strconv.Atoi(sizeStr)
 		// Size must be positive (not zero)
-		return err == nil && size > 0
+		return err == nil && size > 0 && size <= maxChunkerSize
 	}
 
 	// Check for rabin-<min>-<avg>-<max> format
@@ -239,7 +244,7 @@ func isValidChunker(chunker string) bool {
 
 		// Validate ordering: min <= avg <= max
 		min, avg, max := values[0], values[1], values[2]
-		return min <= avg && avg <= max
+		return min > 0 && min <= avg && avg <= max && max <= maxChunkerSize
 	}
 
 	return false
