@@ -172,6 +172,20 @@ func TestFunkyStrings(t *testing.T) {
 	}
 }
 
+func TestSingleEmptyStringRoundTrip(t *testing.T) {
+	out, err := json.Marshal(Strings{""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Strings
+	if err := json.Unmarshal(out, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s) != 1 || s[0] != "" {
+		t.Fatalf("expected one empty string, got %q (wire %s)", s, out)
+	}
+}
+
 func TestFlag(t *testing.T) {
 	// make sure we have the right zero value.
 	var defaultFlag Flag
