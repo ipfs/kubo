@@ -144,3 +144,15 @@ func TestMethods(t *testing.T) {
 
 	require.Error(methodsMissing.Check())
 }
+
+func TestRouterParametersNullOrMissing(t *testing.T) {
+	for _, in := range []string{
+		`{"Type": "http", "Parameters": null}`,
+		`{"Type": "http"}`,
+		`{"Type": "parallel", "Parameters": null}`,
+	} {
+		var rp RouterParser
+		err := json.Unmarshal([]byte(in), &rp)
+		require.ErrorContains(t, err, "Parameters is required", in)
+	}
+}
