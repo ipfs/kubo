@@ -83,6 +83,50 @@ const (
 	progressBarInitTemplate = `{{counters . }} {{speed . "%s/s" "?/s"}}`
 )
 
+// validateAddFiles inspects local file arguments before the CLI streams them
+// to the API. Without this, an unsupported entry such as a unix socket fails
+// while the HTTP request body is being written, and the transport reports a
+// misleading connection error instead of the underlying file type error.
+func validateAddFiles(nd files.Node) error {
+	if nd == nil {
+		return nil
+	}
+	dir, ok := nd.(files.Directory)
+	if !ok {
+		return nil
+	}
+	it := dir.Entries()
+	for it.Next() {
+		if childDir, ok := it.Node().(files.Directory); ok {
+			if err := validateAddDirectory(childDir); err != nil {
+				return err
+			}
+		}
+	}
+	return it.Err()
+}
+
+// validateAddDirectory walks entries opened by a nested directory iterator and
+// closes those temporary handles afterwards. Root-level entries belong to the
+// caller and must stay open for the upload that follows PreRun.
+func validateAddDirectory(dir files.Directory) error {
+	it := dir.Entries()
+	for it.Next() {
+		node := it.Node()
+		var err error
+		if childDir, ok := node.(files.Directory); ok {
+			err = validateAddDirectory(childDir)
+		}
+		if closeErr := node.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return it.Err()
+}
+
 var AddCmd = &cmds.Command{
 	Helptext: cmds.HelpText{
 		Tagline: "Add a file or directory to IPFS.",
@@ -291,6 +335,10 @@ https://github.com/ipfs/kubo/blob/master/docs/config.md#import
 		cmds.BoolOption(fastProvideWaitOptionName, "Block until the immediate provide completes before returning. Default: Import.FastProvideWait"),
 	},
 	PreRun: func(req *cmds.Request, env cmds.Environment) error {
+		if err := validateAddFiles(req.Files); err != nil {
+			return err
+		}
+
 		quiet, _ := req.Options[quietOptionName].(bool)
 		quieter, _ := req.Options[quieterOptionName].(bool)
 		quiet = quiet || quieter
