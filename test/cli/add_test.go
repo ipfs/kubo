@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -420,6 +421,36 @@ func TestAdd(t *testing.T) {
 			require.Equal(t, "nested content", string(nestedContent))
 		})
 	})
+}
+
+func TestAddSingleFileUpload(t *testing.T) {
+	t.Parallel()
+	node := harness.NewT(t).NewNode().Init().StartDaemon()
+	defer node.StopDaemon()
+
+	file := filepath.Join(node.Dir, "hello.txt")
+	require.NoError(t, os.WriteFile(file, []byte("hello world"), 0o600))
+	cidStr := node.IPFS("add", "-Q", file).Stdout.Trimmed()
+	require.Equal(t, "Qmf412jQZiuVUtdgnB36FXFX7xg5V6KEbSJ4dpQuhkLyfD", cidStr)
+}
+
+func TestAddDirectoryWithSocket(t *testing.T) {
+	t.Parallel()
+	node := harness.NewT(t).NewNode().Init().StartDaemon()
+	defer node.StopDaemon()
+
+	dir, err := os.MkdirTemp("", "ipfs-add-sock-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hello"), 0o600))
+	listener, err := net.Listen("unix", filepath.Join(dir, "daemon.ipc"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	res := node.RunIPFS("add", "-r", dir)
+	require.Error(t, res.Err)
+	require.Contains(t, res.Stderr.String(), "unrecognized file type")
+	require.NotContains(t, res.Stderr.String(), "use of closed network connection")
 }
 
 func TestAddFastProvide(t *testing.T) {
